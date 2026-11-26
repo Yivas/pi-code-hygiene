@@ -231,12 +231,34 @@ test("a context with hasUI but no dialogs does not throw", async () => {
   assert.deepEqual(writes, [{ reset: true }]);
 });
 
+// A context whose dialogs never answer, for the paths that end at the timeout.
+function silentUi() {
+  return {
+    hasUI: true,
+    ui: { select: () => new Promise(() => {}), confirm: () => new Promise(() => {}), notify: () => {} },
+  };
+}
+
 test("a dialog nobody answers is treated as no answer", async () => {
   const { deps, writes } = fakeDeps({ dialogTimeoutMs: 10 });
-  const command = createCommand(deps);
-  const silent = { hasUI: true, ui: { select: () => new Promise(() => {}), confirm: () => new Promise(() => {}), notify: () => {} } };
-  await command.handler("", silent);
+  await createCommand(deps).handler("", silentUi());
   assert.deepEqual(writes, []);
+});
+
+test("a zero timeout ends the dialog at once instead of falling back to the default", { timeout: 2000 }, async () => {
+  const { deps, writes } = fakeDeps({ dialogTimeoutMs: 0 });
+  await createCommand(deps).handler("", silentUi());
+  assert.deepEqual(writes, []);
+});
+
+test("a later command does not change the timeout of an earlier one", { timeout: 2000 }, async () => {
+  const first = fakeDeps({ dialogTimeoutMs: 10 });
+  const command = createCommand(first.deps);
+  createCommand(fakeDeps({ dialogTimeoutMs: 60_000 }).deps);
+  const started = Date.now();
+  await command.handler("", silentUi());
+  assert.deepEqual(first.writes, []);
+  assert.ok(Date.now() - started < 1000, "the first command kept its own timeout");
 });
 
 test("a broken install is shown with the reason and what fixes it", async () => {

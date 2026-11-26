@@ -37,8 +37,11 @@ const MAX_WIDTH = 78;
 const MIN_TWO_COLUMNS = 44;
 const MAX_LABEL = 22;
 
-// Overridable only so a test does not have to wait five minutes for a dialog nobody answers.
-let dialogTimeoutMs = DIALOG_TIMEOUT_MS;
+// Overridable only so a test does not have to wait five minutes for a dialog nobody answers. The
+// value travels with the deps of one command, so two commands in a process cannot change each other.
+function timeoutOf(deps) {
+  return Number.isFinite(deps?.dialogTimeoutMs) ? deps.dialogTimeoutMs : DIALOG_TIMEOUT_MS;
+}
 
 // Only for the paths that cannot press escape: the terminal UI has no row for this.
 const CLOSE = { key: "close", label: "Close", desc: "close the menu" };
@@ -60,7 +63,6 @@ const HELP = {
 };
 
 export function createCommand(deps) {
-  dialogTimeoutMs = Number.isFinite(deps?.dialogTimeoutMs) ? deps.dialogTimeoutMs : DIALOG_TIMEOUT_MS;
   return {
     description: "Show and change pi-code-hygiene settings",
     handler: async (args, ctx) => {
@@ -135,7 +137,7 @@ function pad(text, width) {
 
 // One question, one answer, and the key of what was chosen. Cancelling, timing out and an answer
 // the menu never offered all end here without touching anything.
-async function choose(ctx, { statusLines, items, selected = 0, back = false }) {
+async function choose(ctx, deps, { statusLines, items, selected = 0, back = false }) {
   const ui = ctx?.ui;
   if (ctx?.mode === "tui" && ui) {
     const picked = await pickInTerminal(ctx, { statusLines, items, selected, back });
@@ -143,7 +145,7 @@ async function choose(ctx, { statusLines, items, selected = 0, back = false }) {
   }
   const entries = back ? items.concat(BACK) : items.concat(CLOSE);
   const { lines, byLine } = formatMenu(entries);
-  const answer = await ask(ui, "select", statusLines.join("\n"), lines);
+  const answer = await ask(ui, deps, "select", statusLines.join("\n"), lines);
   if (answer === undefined) return { cancelled: true };
   const text = String(answer);
   const key = byLine.get(text) ?? byLine.get(text.trimEnd()) ?? byLine.get(oneLine(text));
@@ -244,7 +246,7 @@ async function openMenu(ctx, deps) {
   for (;;) {
     const items = mainEntries(deps);
     const statusLines = wrapLines(statusText(deps), width).split("\n");
-    const result = await choose(ctx, { statusLines, items, selected });
+    const result = await choose(ctx, deps, { statusLines, items, selected });
     if (result.unknown) {
       // Not a cancel: an answer the menu never offered is worth saying out loud. A host that keeps
       // answering with something else must not spin forever, so three of those close the menu.
@@ -281,7 +283,7 @@ async function chooseMode(ctx, deps) {
     label: mode === current ? `${mode} *` : mode,
     desc: MODE_DESC[mode],
   }));
-  const result = await choose(ctx, {
+  const result = await choose(ctx, deps, {
     statusLines: ["Mode: what happens after every edit", "(*) marks the value in use"],
     items,
     selected: Math.max(0, MODES.indexOf(current)),
@@ -303,7 +305,7 @@ async function chooseLimits(ctx, deps) {
       { key: "findings", label: `Findings per note: ${snapshot.values.maxFindings}`, desc: "in on and fix" },
       { key: "rounds", label: `Fix rounds: ${snapshot.values.rounds}`, desc: "per file, in fix mode" },
     ];
-    const result = await choose(ctx, { statusLines: ["Threshold and notes"], items, back: true });
+    const result = await choose(ctx, deps, { statusLines: ["Threshold and notes"], items, back: true });
     if (result.cancelled || !result.key) return;
     if (result.key === "threshold") await chooseThreshold(ctx, deps);
     else if (result.key === "findings") await chooseFindings(ctx, deps);
@@ -338,7 +340,7 @@ async function chooseThreshold(ctx, deps) {
     "Threshold passed to codehygiene",
     listed ? "(*) marks the value in use" : `(*) marks the value in use, now ${formatThreshold(current)}`,
   ];
-  const result = await choose(ctx, {
+  const result = await choose(ctx, deps, {
     statusLines,
     items,
     selected: Math.max(0, THRESHOLD_CENTS.indexOf(current)),
@@ -357,7 +359,7 @@ async function chooseFindings(ctx, deps) {
     label: value === current ? `${value} *` : String(value),
     desc: FINDINGS_DESC[value] ?? "",
   }));
-  const result = await choose(ctx, {
+  const result = await choose(ctx, deps, {
     statusLines: ["Findings per note", "(*) marks the value in use"],
     items,
     selected: Math.max(0, MAX_FINDINGS.indexOf(current)),
@@ -381,7 +383,7 @@ async function chooseRounds(ctx, deps) {
     label: value === current ? `${value} *` : String(value),
     desc: ROUNDS_DESC[value] ?? "",
   }));
-  const result = await choose(ctx, {
+  const result = await choose(ctx, deps, {
     statusLines: ["Rounds per file in fix mode", "(*) marks the value in use"],
     items,
     selected: Math.max(0, ROUNDS.indexOf(current)),
@@ -401,7 +403,7 @@ async function showInstall(ui, deps) {
     check.ok ? "install: ok" : `install: ${check.reason} (${HELP[check.reason] ?? "see the README"})`,
     "this screen does not install or update anything",
   ];
-  const run = await ask(ui, "confirm", "Run a check now?", lines.join("\n"));
+  const run = await ask(ui, deps, "confirm", "Run a check now?", lines.join("\n"));
   if (!run) return;
   const result = await deps.check();
   await say(ui, deps, checkText(result), result.ok ? "info" : "warning", result.ok ? "check" : "check_failed");
@@ -418,6 +420,7 @@ function checkText(result) {
 async function resetToDefaults(ui, deps) {
   const sure = await ask(
     ui,
+    deps,
     "confirm",
     "Reset to defaults?",
     `mode ${DEFAULTS.mode}, threshold ${formatThreshold(DEFAULTS.thresholdCents)}, ` +
@@ -534,11 +537,11 @@ function logText(deps) {
 
 // Dialogs go through one place: a timeout resolves as "no answer", which every caller treats as
 // "change nothing".
-async function ask(ui, kind, title, body) {
+async function ask(ui, deps, kind, title, body) {
   // No UI means no dialog: cancelling is the only safe answer, and the caller changes nothing.
   if (!ui) return kind === "select" ? undefined : false;
   const call = kind === "select" ? ui.select(title, body) : ui.confirm(title, body);
-  const answer = await withTimeout(call, dialogTimeoutMs);
+  const answer = await withTimeout(call, timeoutOf(deps));
   return kind === "select" ? answer : answer === true;
 }
 

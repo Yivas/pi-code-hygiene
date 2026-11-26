@@ -2,6 +2,16 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/). While the version is `0.y.z`, a minor release can include breaking changes.
 
+## [Unreleased]
+
+### Changed
+
+- The README gives the measured cost of an analysis instead of one figure: median 0.66 s and 95th percentile 2.0 s over more than 1200 analyses in this installation, growing with file size, plus the ten analyses in the same period that ended at the 3 s limit without a result.
+
+### Fixed
+
+- The dialog timeout of `/hygiene` belongs to the command instance instead of the module, so a second command registered in the same process no longer changes the timeout of the first.
+
 ## [0.3.1] - 2026-11-19
 
 ### Changed
