@@ -47,11 +47,13 @@ test("on mode appends a short note, never an error, and does not repeat an ident
   assert.equal(patch.content[0].text, "ok");
   const lines = patch.content[1].text.split("\n");
   assert.match(lines[0], /^\[code-hygiene\] Heuristic/);
-  assert.deepEqual(lines.slice(1, 4), [
+  assert.deepEqual(lines.slice(1, 3), [
     "  line 9: swallowed_error (0.95)",
     "  line 7: deep_nesting (0.80)",
-    "  line 5: noisy_comment (0.70)",
   ]);
+  // Header, two findings and the closing line: a third finding would make five lines.
+  assert.equal(lines.length, 4);
+  assert.equal(env.records().at(-1).shown, 2);
   assert.ok(!patch.content[1].text.includes("future version"));
   assert.equal(env.records().at(-1).kinds.other, 1);
   assert.equal(await env.fire("write", file), undefined);
@@ -318,7 +320,7 @@ test("a session starts with one line saying which version runs and where the mod
   assert.equal(record.mode, "fix");
   assert.equal(record.mode_source, "config");
   assert.equal(record.threshold, "0.70");
-  assert.equal(record.max_findings, 3);
+  assert.equal(record.max_findings, 2);
   assert.equal(record.rounds, 2);
   assert.equal(record.reason, "startup");
   assert.equal(record.disk_version, OWN.version);

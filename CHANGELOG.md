@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- A note now carries two findings by default instead of three. The analyser usually reports more than a note can hold (median nine findings per file in this installation), so the third line was rarely the point and the note is a sample either way. `maxFindings` still goes up to three in `config.json` and `/hygiene`. The default `rounds` stays at two: with one, `fix` loses its re-check.
 - The README gives the measured cost of an analysis instead of one figure: median 0.66 s and 95th percentile 2.0 s over more than 1200 analyses in this installation, growing with file size, plus the ten analyses in the same period that ended at the 3 s limit without a result.
 
 ### Fixed

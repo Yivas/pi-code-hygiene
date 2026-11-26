@@ -405,7 +405,7 @@ test("a narrow terminal collapses the second column into one line", () => {
 });
 
 test("a status line wider than the terminal is wrapped, not left to the host", () => {
-  const header = "pi-code-hygiene 0.3.0 | mode shadow (default) | threshold 0.55 | findings 3";
+  const header = "pi-code-hygiene 0.3.0 | mode shadow (default) | threshold 0.55 | findings 2";
   const wrapped = wrapLines(header, 40).split("\n");
   assert.ok(wrapped.length > 1);
   for (const line of wrapped) assert.ok(line.length <= 40, line);

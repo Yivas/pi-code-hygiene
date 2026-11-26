@@ -51,7 +51,7 @@ Requirements: Node.js 22.19 or later and Pi with the `tool_result` extension eve
 | Mode | What happens after a successful `edit` or `write` |
 |-|-|
 | `shadow` (default) | Analyzes the file in the background and appends one line to `state/shadow.jsonl`. The tool result is not changed and nothing waits. |
-| `on` | Waits for the analysis (up to 3 s) and appends a short note with up to three findings of probability 0.55 or more. |
+| `on` | Waits for the analysis (up to 3 s) and appends a short note with up to two findings of probability 0.55 or more. |
 | `fix` | Like `on`, but assertive and narrower: see [Fix mode](#fix-mode). |
 | `off` | Does nothing. |
 
@@ -92,7 +92,7 @@ Commands are dispatched by Pi in interactive and RPC modes. In `-p` and `--mode 
 | `version` | `1` | Schema of this file, not of the package |
 | `mode` | `shadow` | What happens after each analysis |
 | `threshold` | `0.55` | Threshold passed to codehygiene, from 0.40 to 0.90 in steps of 0.05 |
-| `maxFindings` | `3` | Findings per note, in both `on` and `fix`, from 1 to 3 |
+| `maxFindings` | `2` | Findings per note, in both `on` and `fix`, from 1 to 3 |
 | `rounds` | `2` | Rounds per file in `fix` mode, from 1 to 4; `1` is one note and then silence |
 
 ```json
@@ -100,7 +100,7 @@ Commands are dispatched by Pi in interactive and RPC modes. In `-p` and `--mode 
   "version": 1,
   "mode": "on",
   "threshold": 0.55,
-  "maxFindings": 3,
+  "maxFindings": 2,
   "rounds": 2
 }
 ```
@@ -115,9 +115,9 @@ Only the global threshold is editable. The thresholds `fix` applies per kind (0.
 
 - It reports only findings in code the agent wrote during the current run (within one line of it). Before the agent's first edit of a file in a run, the extension keeps the file's lines in memory; "the code you wrote" is what the edit changed, worked out against that copy. A run starts with a submitted prompt. A message sent while the agent is still working joins the same run, so it does not reset the budgets; the next prompt sent while the agent is idle starts a new run. A file that does not exist yet counts as all written. A file it cannot read, that is over 200 KB, or that would be skipped anyway (`node_modules` and similar) is not reported, and neither is a file whose lines it could not keep.
 - It works in rounds per file, to follow the cycle codehygiene's author describes for agents: fix, re-check, stop. The first note opens a round. Two rounds is the default and `rounds` in `config.json` moves it from one to four; with one, the first note is the only one. The next edit of that file that touches a flagged line (or a `write`) is the re-check, and what is still flagged by that edit is listed once more as the final pass. After that the file is silent for the rest of the agent run. Edits that touch nothing flagged can still bring notes about new findings, up to three notes per file.
-- A note lists at most three findings, best first, within 600 characters. They have probability 0.65 or more (0.75 for `poor_naming` and `special_casing`, the kinds most often wrong). `duplicate_block` is never reported: it needs both copies to be in the edit, and codehygiene gives one line.
+- A note lists at most `maxFindings` findings, two by default, best first, within 600 characters. They have probability 0.65 or more (0.75 for `poor_naming` and `special_casing`, the kinds most often wrong). `duplicate_block` is never reported: it needs both copies to be in the edit, and codehygiene gives one line.
 - Each finding comes with what usually fixes it, a fixed text of this package. Nothing from your code goes into a note.
-- A run gets at most eight notes or about 4,000 characters of them, as a cost limit, and it tracks the first 32 files it sees. With up to three findings and a recipe each, a note can reach 600 characters, so the third and weakest finding is dropped when it does not fit.
+- A run gets at most eight notes or about 4,000 characters of them, as a cost limit, and it tracks the first 32 files it sees. With three findings, which needs `maxFindings` raised from its default, and a recipe each, a note can reach 600 characters, so when the room runs out the weakest one is dropped.
 - It adds one fixed rule to the system prompt, only in this mode: the user's requested scope and the project's linter come first, and untouched code is not to be edited to improve a score.
 
 ```text

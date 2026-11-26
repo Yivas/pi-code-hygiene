@@ -30,14 +30,13 @@ test("a note lists findings in the code just written, with a recipe, best first"
     "[code-hygiene] Heuristic findings (they may be wrong) in lines you just changed:",
     "  line 10: swallowed_error (0.95) -> handle, log or rethrow; or comment why ignoring it is safe",
     "  line 11: deep_nesting (0.90) -> flatten with a guard clause or early return",
-    "  line 12: noisy_comment (0.70) -> remove comments that restate the code; keep the why",
     "Fix only the real ones, in code you just wrote. Skip any fix that would change behavior, drop required",
     "error handling or clash with the project linter, and name what you skipped in one sentence.",
     "Do not edit untouched code to lower the score. (pass 1 of 2)",
   ]);
   const [record] = env.records();
-  assert.equal(record.shown, 3);
-  assert.deepEqual(record.suppressed, { outside_edit: 1, excluded: 1, threshold: 2 });
+  assert.equal(record.shown, 2);
+  assert.deepEqual(record.suppressed, { outside_edit: 1, excluded: 1, threshold: 2, cap: 1 });
 });
 
 test("a new file counts as all written, and an unreadable one is not analyzed", async (t) => {
@@ -160,7 +159,8 @@ test("a file gets at most three notes, and a run at most eight", async (t) => {
 });
 
 test("a note stays within its character budget, dropping the weakest finding, and keeps at least one", async (t) => {
-  const env = setup(t, { mode: "fix" });
+  // Three findings on purpose: with the default of two the note fits and the trim never runs.
+  const env = setup(t, { mode: "fix", config: { maxFindings: 3 } });
   const file = env.write("a.py", body(1200));
   env.host.execImpl = answer(
     finding(1005, "special_casing", 0.99),

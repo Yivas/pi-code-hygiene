@@ -350,7 +350,7 @@ async function chooseThreshold(ctx, deps) {
   await save(ctx.ui, deps, { thresholdCents: result.key });
 }
 
-const FINDINGS_DESC = { 1: "the shortest note", 2: "a middle size", 3: "up to three, the default" };
+const FINDINGS_DESC = { 1: "the shortest note", 2: "two, the default", 3: "up to three" };
 
 async function chooseFindings(ctx, deps) {
   const current = deps.configuration().values.maxFindings;

@@ -15,6 +15,7 @@
 //
 // Nothing here stores or returns code. Findings are identified by a short hash of their line.
 
+import { DEFAULTS } from "./config.js";
 import { changedLines, fingerprint, isNear } from "./lines.js";
 
 function clampRounds(value) {
@@ -31,9 +32,10 @@ export const FIX = {
   // duplicate_block needs both copies in the edit, and codehygiene reports one line.
   excludedKinds: new Set(["duplicate_block"]),
   lineMargin: 1,
-  maxFindings: 3,
+  // The configured default, not a second copy of the number: they must not drift.
+  maxFindings: DEFAULTS.maxFindings,
   noteMaxChars: 600,
-  maxRounds: 2,
+  maxRounds: DEFAULTS.rounds,
   maxNotesPerFile: 3,
   maxNotesPerRun: 8,
   maxCharsPerRun: 4000,
