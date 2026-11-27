@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import test from "node:test";
+import { RECIPES } from "../src/fix.js";
 import { report, setup } from "./helpers.js";
 
 const body = (count, replace = {}) =>
@@ -156,6 +157,20 @@ test("a file gets at most three notes, and a run at most eight", async (t) => {
   env.startRun({});
   env.host.execImpl = answer(finding(3, "deep_nesting", 0.9));
   assert.ok(await env.change(env.write("g.py", body(10)), body(10, { 3: "y = 3" })));
+});
+
+test("every kind 0.7.0 emits has its own recipe, and a note carries it", async (t) => {
+  const emitted = ["deep_nesting", "dense_line", "cramped_layout", "duplicate_block", "repetitive_structure", "comment_echo"];
+  for (const kind of emitted) {
+    assert.equal(typeof RECIPES[kind], "string", kind);
+    assert.ok(RECIPES[kind].length > 0, kind);
+    assert.notEqual(RECIPES[kind], RECIPES.other, kind);
+  }
+  const env = setup(t, { mode: "fix" });
+  const file = env.write("a.py", body(20));
+  env.host.execImpl = answer(finding(11, "repetitive_structure", 0.95));
+  const note = noteOf(await env.change(file, body(20, { 11: "y = 11" })));
+  assert.ok(note.includes(`line 11: repetitive_structure (0.95) -> ${RECIPES.repetitive_structure}`), note);
 });
 
 test("a note stays within its character budget, dropping the weakest finding, and keeps at least one", async (t) => {

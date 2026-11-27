@@ -305,6 +305,21 @@ test("a file that changes during analysis produces no note", async (t) => {
   assert.equal(env.records().at(-1).stale, true);
 });
 
+test("the six kinds 0.7.0 emits reach the log by name, and an unknown one does not", async (t) => {
+  const env = setup(t, { mode: "shadow" });
+  const emitted = ["deep_nesting", "dense_line", "cramped_layout", "duplicate_block", "repetitive_structure", "comment_echo"];
+  env.host.execImpl = async () => ({
+    stdout: report([...emitted.map((kind, index) => ({ line: index + 1, kind, probability: 0.9 })), { line: 9, kind: "brand_new_kind", probability: 0.9 }]),
+    stderr: "",
+    code: 0,
+  });
+  await env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((item) => item.outcome === "ok"), "the analysis record");
+  for (const kind of emitted) assert.equal(record.kinds[kind], 1, kind);
+  assert.equal(record.kinds.other, 1);
+  assert.equal(record.squiggles, emitted.length + 1);
+});
+
 test("every record names the version that wrote it", async (t) => {
   const env = setup(t);
   await env.fire("edit", env.write("a.py"));

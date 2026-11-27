@@ -6,7 +6,7 @@ A small Pi extension that runs [codehygiene](https://github.com/brianbell-x/code
 
 [Install](#install) · [Modes](#modes) · [Limits](#limits-and-privacy) · [Contributing](https://github.com/Yivas/pi-code-hygiene/blob/main/CONTRIBUTING.md) · [Security](https://github.com/Yivas/pi-code-hygiene/blob/main/SECURITY.md)
 
-codehygiene scores structure instead of syntax: pyramid nesting, comments that repeat the next line, swallowed errors, `*Factory` and `*Manager` ceremony, cryptic short names, magic indices and copy-pasted blocks. Its author recommends running it from a hook in the agent harness rather than as a skill. This package is that hook. It does not replace `pi-lsp`, type checkers or your project's linter, and it does not check behavior or security.
+codehygiene scores geometry and structure instead of syntax. In the version this package pins it reports six kinds: deep nesting, dense or over-packed lines, cramped or ragged layout, duplicated blocks, repetitive parallel equality or branch ladders, and comments that echo the code beside them or leave commented-out code behind. Its author recommends running it from a hook in the agent harness rather than as a skill. This package is that hook. It does not replace `pi-lsp`, type checkers or your project's linter, and it does not check behavior or security.
 
 Status: version 0.3.1. It is checked on Windows with Node 26: its own test suite, and runs against a real codehygiene install. It targets the extension API of Pi 1.5.2. Other platforms are untested. codehygiene is an early preview and its author documents false positives, so the extension starts in a mode that only measures.
 
@@ -18,12 +18,12 @@ The extension needs codehygiene installed outside the package: a Python environm
 $dir = Join-Path $env:LOCALAPPDATA "pi-hygiene"
 New-Item -ItemType Directory -Force $dir | Out-Null
 git clone https://github.com/brianbell-x/codehygiene.git "$dir\src"
-git -C "$dir\src" checkout b97871bed1d678d2c95a442631c975b1264591fe
+git -C "$dir\src" checkout d56e737afef4f2362c45794e073599de86492a9b
 uv venv "$dir\venv"
 uv pip install --python "$dir\venv\Scripts\python.exe" numpy==2.5.5
 
 # The extension only runs when the files listed in this manifest still have these hashes.
-$files = "__init__.py", "__main__.py", "update_check.py", "weights.npz"
+$files = "__init__.py", "__main__.py", "update_check.py", "grid_target.py", "weights.npz"
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $files | ForEach-Object {
   $bytes = [System.IO.File]::ReadAllBytes("$dir\src\codehygiene\$_")
@@ -32,7 +32,7 @@ $files | ForEach-Object {
 } | Set-Content "$dir\manifest.sha256" -Encoding ascii
 ```
 
-Check that the `weights.npz` line starts with `579f85b8e48a65a7b4be894b699d4055bf3794ede5e68ecc72f4347832ee4f13`. If you check out another commit, the manifest records whatever you installed; reading that code first is up to you. A hash detects accidental changes in that folder, not someone who can already write to it.
+Check that the `weights.npz` line starts with `32c687c8affd3afab83705cbbb499e45c01392d21c288c8cc07dc2bdbc64b51a`. If you check out another commit, the manifest records whatever you installed; reading that code first is up to you. A hash detects accidental changes in that folder, not someone who can already write to it.
 
 Then install the extension and reload Pi:
 
@@ -61,8 +61,8 @@ Each key is resolved on its own, in this order: the environment variable for the
 
 ```text
 [code-hygiene] Heuristic readability notes for this file (codehygiene preview; false positives are expected):
-  line 9: swallowed_error (0.88)
-  line 5: noisy_comment (0.89)
+  line 9: deep_nesting (0.92)
+  line 5: dense_line (0.89)
 Optional. Working code does not need rewriting to silence these.
 ```
 
@@ -107,7 +107,7 @@ Commands are dispatched by Pi in interactive and RPC modes. In `-p` and `--mode 
 
 A value that is present but not understood falls back to its own default and is reported once per session as `bad_config`, with the key and at most 16 printable characters of the value. An empty string counts as unset. An unreadable file is kept as `config.json.bad` before it is replaced. Unknown keys and a newer `version` are left alone. The menu is the only thing that writes the file, it says when a save failed, and it says when `PI_CODE_HYGIENE_MODE` will override the saved mode. The values are for this install, so they apply to every session and to any subagent that uses it.
 
-Only the global threshold is editable. The thresholds `fix` applies per kind (0.65, and 0.75 for `poor_naming` and `special_casing`) are constants of the package, and so are the 200 KB file limit, the 3 s time limit, two concurrent analyses and the note budgets.
+Only the global threshold is editable. `fix` judges every kind 0.7.0 emits at 0.65, and the 0.75 entries it keeps name two kinds 0.7.0 dropped. The 0.65 and 0.75 bars are constants of the package, and so are the 200 KB file limit, the 3 s time limit, two concurrent analyses and the note budgets.
 
 ### Fix mode
 
@@ -115,15 +115,15 @@ Only the global threshold is editable. The thresholds `fix` applies per kind (0.
 
 - It reports only findings in code the agent wrote during the current run (within one line of it). Before the agent's first edit of a file in a run, the extension keeps the file's lines in memory; "the code you wrote" is what the edit changed, worked out against that copy. A run starts with a submitted prompt. A message sent while the agent is still working joins the same run, so it does not reset the budgets; the next prompt sent while the agent is idle starts a new run. A file that does not exist yet counts as all written. A file it cannot read, that is over 200 KB, or that would be skipped anyway (`node_modules` and similar) is not reported, and neither is a file whose lines it could not keep.
 - It works in rounds per file, to follow the cycle codehygiene's author describes for agents: fix, re-check, stop. The first note opens a round. Two rounds is the default and `rounds` in `config.json` moves it from one to four; with one, the first note is the only one. The next edit of that file that touches a flagged line (or a `write`) is the re-check, and what is still flagged by that edit is listed once more as the final pass. After that the file is silent for the rest of the agent run. Edits that touch nothing flagged can still bring notes about new findings, up to three notes per file.
-- A note lists at most `maxFindings` findings, two by default, best first, within 600 characters. They have probability 0.65 or more (0.75 for `poor_naming` and `special_casing`, the kinds most often wrong). `duplicate_block` is never reported: it needs both copies to be in the edit, and codehygiene gives one line.
+- A note lists at most `maxFindings` findings, two by default, best first, within 600 characters. They have probability 0.65 or more. `duplicate_block` is never reported: it needs both copies to be in the edit, and codehygiene gives one line.
 - Each finding comes with what usually fixes it, a fixed text of this package. Nothing from your code goes into a note.
 - A run gets at most eight notes or about 4,000 characters of them, as a cost limit, and it tracks the first 32 files it sees. With three findings, which needs `maxFindings` raised from its default, and a recipe each, a note can reach 600 characters, so when the room runs out the weakest one is dropped.
 - It adds one fixed rule to the system prompt, only in this mode: the user's requested scope and the project's linter come first, and untouched code is not to be edited to improve a score.
 
 ```text
 [code-hygiene] Heuristic findings (they may be wrong) in lines you just changed:
-  line 10: swallowed_error (0.95) -> handle, log or rethrow; or comment why ignoring it is safe
-  line 11: deep_nesting (0.90) -> flatten with a guard clause or early return
+  line 10: deep_nesting (0.95) -> flatten with a guard clause or early return
+  line 11: repetitive_structure (0.90) -> fold the copies into one loop or table if it reads better
 Fix only the real ones, in code you just wrote. Skip any fix that would change behavior, drop required
 error handling or clash with the project linter, and name what you skipped in one sentence.
 Do not edit untouched code to lower the score. (pass 1 of 2)
@@ -142,11 +142,12 @@ The field names are in `src/index.js`, where the record is written. What the not
 - It sees edits made through Pi's `edit` and `write` tools. Changes made by `bash`, by an editor, or by a subagent that does not load the extension are not analyzed.
 - It analyzes files with the extensions codehygiene documents (`.py .ts .tsx .js .jsx .mjs .cjs .rs .go .c .h .cc .cpp .cxx .hpp .zig .java .cs .lua`), up to 200 KB, outside `node_modules`, `.git`, `.venv`, `venv`, `dist`, `build`, `target` and `__pycache__`. Paths containing `*`, `?` or `[` are skipped because codehygiene treats them as patterns.
 - At most two analyses run at once and at most eight wait; the rest are skipped. The 3 s limit counts the wait for a free slot, so an edit is never held longer than that. A newer edit of the same file replaces the pending analysis. A file that changes while it is being analyzed produces no note.
-- Each analysis starts a Python process. In this installation (Windows, Node 26, Python 3.14, numpy 2.5.5) the extension's own log held more than 1200 analyses that produced a result in `on` mode at the time of writing: median 0.66 s, 90th percentile 1.7 s, 95th percentile 2.0 s, slowest 3.06 s. The count spans 2026-11-17 to 2026-11-26 and the builds that record their version, 0.2.1 to 0.3.1, plus earlier ones that recorded none. File size is what moves it, with medians of 0.45 s under 25 KB, 0.96 s between 50 and 100 KB and 2.0 s between 150 KB and the 200 KB cap, counted in the same 1024-byte kilobytes as the cap. Ten other analyses in the same period ended at the 3 s limit with no result, nine of them on files of 128 KB to 184 KB and one on a 41 KB file, and those are not part of the percentiles. A run killed at the limit is recorded 3.03 s to 3.38 s after it started, so the process took up to 0.38 s to die once the limit expired. All of it comes from one machine and one install, so read it as a shape and not as a promise: a cold machine, a busy one or another Python build moves the numbers. In `on` mode that time is added to the edit, so a smaller file and a quieter mode cost less.
+- Each analysis starts a Python process. In this installation (Windows, Node 26, Python 3.14, numpy 2.5.5) the extension's own log held more than 1200 analyses that produced a result in `on` mode at the time of writing: median 0.66 s, 90th percentile 1.7 s, 95th percentile 2.0 s, slowest 3.06 s. The count spans 2026-11-17 to 2026-11-26 and the builds that record their version, 0.2.1 to 0.3.1, plus earlier ones that recorded none. File size is what moves it, with medians of 0.45 s under 25 KB, 0.96 s between 50 and 100 KB and 2.0 s between 150 KB and the 200 KB cap, counted in the same 1024-byte kilobytes as the cap. Ten other analyses in the same period ended at the 3 s limit with no result, nine of them on files of 128 KB to 184 KB and one on a 41 KB file, and those are not part of the percentiles. A run killed at the limit is recorded 3.03 s to 3.38 s after it started, so the process took up to 0.38 s to die once the limit expired. All of it comes from one machine and one install, so read it as a shape and not as a promise: a cold machine, a busy one or another Python build moves the numbers. The figures above were measured with 0.5.0 and 0.5.1. The version this README pins, 0.7.0, costs about the same on a file with nothing to report (a 12 KB file stays near 0.45 s) and about twice as much on a file that carries findings (a 23 KB file with twelve findings takes about 1.0 s instead of 0.5 s), so the 3 s limit sits closer than the bands suggest. In `on` mode that time is added to the edit, so a smaller file and a quieter mode cost less.
 - Everything is local. The extension makes no network requests and codehygiene runs with `--no-update-check`. The log holds counts, timings, versions and a salted hash of the path: no code, no paths and no text from the findings. Once per session it may also hold a rejected value, at most 16 printable characters of the configuration, or the word `unprintable`. The log is rotated to `shadow.jsonl.1` when it passes 1 MiB, and truncated instead of renamed when another process holds it open.
 - `config.json` holds only the settings above. If it cannot be parsed it is copied to `config.json.bad` before a new one is written, so a file edited by hand is recoverable but stays in the install folder.
 - codehygiene scores the whole file, not the lines you changed, so older problems can show up after a small edit in `shadow` and `on`. `fix` filters them out.
 - The score is sensitive: a small harmless edit can move a file's score a lot, and the findings are heuristic. In `fix` mode an agent can still act on a wrong finding; the notes tell it to skip fixes that change behavior.
+- Moving the pin from 0.5.1 to 0.7.0 cut the diagnostics reported on this package's own 14 source and test files, at threshold 0.55, from 97 to 24. That is how many flags came out, not how right they are: without labelling each one, fewer flags could also mean fewer real problems caught. 0.7.0 also dropped the naming, ceremony and swallowed-error circuits and reports six geometric kinds instead.
 
 ## Keeping up with codehygiene
 
@@ -156,4 +157,4 @@ codehygiene publishes no releases or tags, only commits on its `main` branch, so
 
 Issues are welcome in [GitHub Issues](https://github.com/Yivas/pi-code-hygiene/issues), pull requests as described in [CONTRIBUTING.md](https://github.com/Yivas/pi-code-hygiene/blob/main/CONTRIBUTING.md), and security reports through [SECURITY.md](https://github.com/Yivas/pi-code-hygiene/blob/main/SECURITY.md). No response time is promised. Participation follows the [Code of Conduct](https://github.com/Yivas/pi-code-hygiene/blob/main/CODE_OF_CONDUCT.md). Changes between versions are listed in the [changelog](https://github.com/Yivas/pi-code-hygiene/blob/main/CHANGELOG.md).
 
-codehygiene is a separate project by Brian Bell ([brianbell-x/codehygiene](https://github.com/brianbell-x/codehygiene)); this package neither bundles nor redistributes it. Its `pyproject.toml` declares the MIT license, but its repository has no `LICENSE` file, so read its terms before you rely on it. The commit this package expects is `b97871b` (codehygiene 0.5.1). This package is released under the [MIT License](https://github.com/Yivas/pi-code-hygiene/blob/main/LICENSE).
+codehygiene is a separate project by Brian Bell ([brianbell-x/codehygiene](https://github.com/brianbell-x/codehygiene)); this package neither bundles nor redistributes it. Its `pyproject.toml` declares the MIT license, but its repository has no `LICENSE` file, so read its terms before you rely on it. The commit this package expects is `d56e737` (codehygiene 0.7.0). This package is released under the [MIT License](https://github.com/Yivas/pi-code-hygiene/blob/main/LICENSE).

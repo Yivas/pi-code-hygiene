@@ -39,11 +39,14 @@ const EXTENSIONS = new Set([
   ".cc", ".cpp", ".cxx", ".hpp", ".zig", ".java", ".cs", ".lua",
 ]);
 const IGNORED_DIRECTORIES = new Set(["node_modules", ".git", ".venv", "venv", "dist", "build", "target", "__pycache__"]);
-// The squiggle kinds codehygiene 0.5.1 can emit; anything else is reported as "other" so a
-// future version cannot put free text into the log or the note.
+// The squiggle kinds codehygiene can emit, from 0.5.1 to 0.7.0; anything else is reported as
+// "other" so a version this package does not know cannot put free text into the log or the note.
+// 0.7.0 dropped poor_naming, noisy_comment, swallowed_error and special_casing, and added
+// repetitive_structure and comment_echo.
 const KINDS = new Set([
   "deep_nesting", "poor_naming", "noisy_comment", "swallowed_error",
   "dense_line", "special_casing", "duplicate_block", "cramped_layout",
+  "repetitive_structure", "comment_echo",
 ]);
 
 const MAX_FILE_BYTES = 200 * 1024;
@@ -457,14 +460,19 @@ export default function codeHygiene(pi) {
   }
 }
 
-// A file with one swallowed error and one dense line: enough for a check to prove that codehygiene
-// really ran and found something, instead of only proving that a process started.
+// A deep nesting pyramid: enough for a check to prove that codehygiene really ran and found
+// something, instead of only proving that a process started. The swallowed error the previous
+// sample used is not a kind 0.7.0 reports any more. This one scores 0.999 on line 7, above every
+// threshold the configuration allows.
 const CHECK_SAMPLE = [
-  "def load(path):",
-  "    try:",
-  "        return open(path).read()",
-  "    except Exception:",
-  "        pass",
+  "def walk(items):",
+  "    if items:",
+  "        for item in items:",
+  "            if item:",
+  "                while item:",
+  "                    if item > 0:",
+  "                        item = item - 1",
+  "    return items",
   "",
 ].join("\n");
 

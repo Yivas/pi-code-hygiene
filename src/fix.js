@@ -28,6 +28,8 @@ function clampFindings(value) {
 
 export const FIX = {
   minProbability: 0.65,
+  // The kinds that are wrong most often. 0.7.0 dropped both, so every kind it emits is judged at
+  // minProbability; the entries stay so a checkout of an older analyser keeps the bar it had.
   strictKinds: new Map([["poor_naming", 0.75], ["special_casing", 0.75]]),
   // duplicate_block needs both copies in the edit, and codehygiene reports one line.
   excludedKinds: new Set(["duplicate_block"]),
@@ -45,7 +47,7 @@ export const FIX = {
 // What each kind usually calls for. Constants of this package: the text of the analyzed code
 // never reaches a note. Each recipe carries its own condition so none pushes toward a change of
 // behavior or toward dropping error handling.
-const RECIPES = {
+export const RECIPES = {
   deep_nesting: "flatten with a guard clause or early return",
   poor_naming: "rename to state intent; longer names are fine",
   noisy_comment: "remove comments that restate the code; keep the why",
@@ -54,6 +56,8 @@ const RECIPES = {
   special_casing: "fold into the general path only if behavior is identical",
   duplicate_block: "extract shared logic only if the copies must stay identical",
   cramped_layout: "add blank lines between logical steps",
+  repetitive_structure: "fold the copies into one loop or table if it reads better",
+  comment_echo: "drop the comment that restates the code, or the commented-out code",
   other: "review the line",
 };
 
