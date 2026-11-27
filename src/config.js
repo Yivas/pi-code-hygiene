@@ -45,8 +45,9 @@ export function normalizeMode(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
-// The threshold travels to codehygiene as a decimal string; it is validated and stored in cents
-// so 0.55 cannot become 0.5499999 through floating point.
+// The threshold is validated and stored in cents so 0.55 cannot become 0.5499999 through floating
+// point, and the menu shows it as the two decimals the file holds. The analyzer receives the number
+// itself, `cents / 100`.
 export function formatThreshold(cents) {
   return (cents / 100).toFixed(2);
 }

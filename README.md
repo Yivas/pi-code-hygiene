@@ -2,7 +2,7 @@
 
 A small Pi extension that runs [codehygiene](https://github.com/brianbell-x/codehygiene) on every file the agent writes or edits, so readability problems that linters miss show up without anyone having to remember to ask.
 
-> **Built on codehygiene, by Brian Bell.** The analysis, the model and the idea of running it from a hook are his work: [brianbell-x/codehygiene](https://github.com/brianbell-x/codehygiene). This package is an independent Pi integration and is not affiliated with or endorsed by him. It contains none of his code; it installs and calls his tool as a separate program.
+> **Built on codehygiene, by Brian Bell.** The analysis, the model and the idea of running it from a hook are his work: [brianbell-x/codehygiene](https://github.com/brianbell-x/codehygiene). This package is an independent Pi integration and is not affiliated with or endorsed by him. It contains none of his code: it loads the two files of his checkout from a folder you create, after checking their hashes.
 
 [Install](#install) · [Modes](#modes) · [Limits](#limits-and-privacy) · [Contributing](https://github.com/Yivas/pi-code-hygiene/blob/main/CONTRIBUTING.md) · [Security](https://github.com/Yivas/pi-code-hygiene/blob/main/SECURITY.md)
 
@@ -12,18 +12,16 @@ Status: version 0.3.1. It is checked on Windows with Node 26: its own test suite
 
 ## Install
 
-The extension needs codehygiene installed outside the package: a Python environment with numpy and a checkout pinned to one commit. These commands create it under `%LOCALAPPDATA%\pi-hygiene` (PowerShell, [uv](https://docs.astral.sh/uv/) required):
+The extension needs codehygiene installed outside the package: a checkout pinned to one commit, and no more than that. Its analyser is plain JavaScript with no dependencies, so there is no interpreter and no venv. These commands create the folder under `%LOCALAPPDATA%\pi-hygiene` (PowerShell):
 
 ```powershell
 $dir = Join-Path $env:LOCALAPPDATA "pi-hygiene"
 New-Item -ItemType Directory -Force $dir | Out-Null
 git clone https://github.com/brianbell-x/codehygiene.git "$dir\src"
 git -C "$dir\src" checkout d56e737afef4f2362c45794e073599de86492a9b
-uv venv "$dir\venv"
-uv pip install --python "$dir\venv\Scripts\python.exe" numpy==2.5.5
 
-# The extension only runs when the files listed in this manifest still have these hashes.
-$files = "__init__.py", "__main__.py", "update_check.py", "grid_target.py", "weights.npz"
+# The extension only runs when the two files in this manifest still have these hashes.
+$files = "engine.js", "weights.npz"
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $files | ForEach-Object {
   $bytes = [System.IO.File]::ReadAllBytes("$dir\src\codehygiene\$_")
@@ -32,7 +30,7 @@ $files | ForEach-Object {
 } | Set-Content "$dir\manifest.sha256" -Encoding ascii
 ```
 
-Check that the `weights.npz` line starts with `32c687c8affd3afab83705cbbb499e45c01392d21c288c8cc07dc2bdbc64b51a`. If you check out another commit, the manifest records whatever you installed; reading that code first is up to you. A hash detects accidental changes in that folder, not someone who can already write to it.
+Check that the two lines start with these hashes: `0f9c49595f6e226b07cc086cb4156f7d0dc33ac859a9505bc1ff21fe30b174d0` for `engine.js` and `32c687c8affd3afab83705cbbb499e45c01392d21c288c8cc07dc2bdbc64b51a` for `weights.npz`. If you check out another commit, the manifest records whatever you installed; reading that code first is up to you. A hash detects accidental changes in that folder, not someone who can already write to it.
 
 Then install the extension and reload Pi:
 
@@ -57,7 +55,7 @@ Requirements: Node.js 22.19 or later and Pi with the `tool_result` extension eve
 
 Choose the mode in `config.json` (`%LOCALAPPDATA%\pi-hygiene\config.json`), with `/hygiene`, or with the `PI_CODE_HYGIENE_MODE` environment variable. The plain `mode` file of earlier versions is still read; nothing writes it any more.
 
-Each key is resolved on its own, in this order: the environment variable for the mode, then `config.json`, then the old `mode` file, then the default. `config.json` is read on every edit, so a change takes effect at once; when nothing holds a mode name the mode is `shadow`. A file that says something else is a typo, and a typo must not turn an intended `off` into running processes: when no source is valid and a file was there saying something else, the mode is `off`, while an unusable environment variable leaves the file or the default in charge, as before. Surrounding space and capital letters are ignored, and an empty value counts as unset. A value this version does not know never starts the mode it names and never overrides the other setting: if the environment variable is wrong, the file applies, and if the file is wrong, the mode is `off` unless the environment variable is valid. A value that was set but not understood is written once per session to the log as `bad_mode`, so a silent stop leaves a trace; it is recorded as "unprintable" unless it is a short printable string, and when both settings are wrong it is the environment one that is named. `fix` needs 0.2.0 or later: an older version ignores it and falls back to the mode file, or to `shadow` when there is none. In `on` mode a note looks like this:
+Each key is resolved on its own, in this order: the environment variable for the mode, then `config.json`, then the old `mode` file, then the default. `config.json` is read on every edit, so a change takes effect at once; when nothing holds a mode name the mode is `shadow`. A file that says something else is a typo, and a typo must not turn an intended `off` into a running analyser: when no source is valid and a file was there saying something else, the mode is `off`, while an unusable environment variable leaves the file or the default in charge, as before. Surrounding space and capital letters are ignored, and an empty value counts as unset. A value this version does not know never starts the mode it names and never overrides the other setting: if the environment variable is wrong, the file applies, and if the file is wrong, the mode is `off` unless the environment variable is valid. A value that was set but not understood is written once per session to the log as `bad_mode`, so a silent stop leaves a trace; it is recorded as "unprintable" unless it is a short printable string, and when both settings are wrong it is the environment one that is named. `fix` needs 0.2.0 or later: an older version ignores it and falls back to the mode file, or to `shadow` when there is none. In `on` mode a note looks like this:
 
 ```text
 [code-hygiene] Heuristic readability notes for this file (codehygiene preview; false positives are expected):
@@ -66,9 +64,9 @@ Each key is resolved on its own, in this order: the environment variable for the
 Optional. Working code does not need rewriting to silence these.
 ```
 
-The note is information. The extension never marks an edit as failed, never asks the agent to continue, and does not show the same note twice in a row for a file. Any failure (missing Python, changed files, timeout, crash) is recorded and otherwise ignored.
+The note is information. The extension never marks an edit as failed, never asks the agent to continue, and does not show the same note twice in a row for a file. Any failure (missing or changed analyser files, a deadline missed, the scorer throwing) is recorded and otherwise ignored.
 
-Other settings: `PI_CODE_HYGIENE_HOME` moves the install folder and `PI_CODE_HYGIENE_PYTHON` points to another interpreter.
+The only setting outside `config.json` is `PI_CODE_HYGIENE_HOME`, which moves the install folder.
 
 ## Settings and `/hygiene`
 
@@ -133,21 +131,35 @@ The limits are starting points, not measured values. Compare `fix` with `on` on 
 
 - An analysis that produced a result records the score and counts, how many findings the file had, and how long the wait and the run took. If the same file was analyzed earlier in the session and the file did not change in the meantime, it also says how many findings were resolved, persisted or new.
 - When a note is shown, `on` and `fix` say how many findings it carried. A `fix` record may also carry the round, whether the edit was a re-check of an earlier note, how many flagged findings were resolved or persisted, and a count per reason for the findings it held back: `outside_edit`, `threshold`, `excluded`, `repeated`, `cap`, `rounds`, `file_cap`, `run_cap` or `no_baseline`.
-- A record of something that produced no result carries the reason it was skipped, or the error, plus the exit code when the process returned one.
+- A record of something that produced no result carries the reason it was skipped, or the failure that ended the analysis: `timeout`, `aborted`, `worker_error` or `worker_restart`. Every record names the engine that produced it (`engine`, `js` for the worker thread) and the version of the extension (`v`).
 
 The field names are in `src/index.js`, where the record is written. What the note says is never logged, and neither is any text or hash of your code.
 
 ## Limits and privacy
 
 - It sees edits made through Pi's `edit` and `write` tools. Changes made by `bash`, by an editor, or by a subagent that does not load the extension are not analyzed.
-- It analyzes files with the extensions codehygiene documents (`.py .ts .tsx .js .jsx .mjs .cjs .rs .go .c .h .cc .cpp .cxx .hpp .zig .java .cs .lua`), up to 200 KB, outside `node_modules`, `.git`, `.venv`, `venv`, `dist`, `build`, `target` and `__pycache__`. Paths containing `*`, `?` or `[` are skipped because codehygiene treats them as patterns.
-- At most two analyses run at once and at most eight wait; the rest are skipped. The 3 s limit counts the wait for a free slot, so an edit is never held longer than that. A newer edit of the same file replaces the pending analysis. A file that changes while it is being analyzed produces no note.
-- Each analysis starts a Python process. In this installation (Windows, Node 26, Python 3.14, numpy 2.5.5) the extension's own log held more than 1200 analyses that produced a result in `on` mode at the time of writing: median 0.66 s, 90th percentile 1.7 s, 95th percentile 2.0 s, slowest 3.06 s. The count spans 2026-11-17 to 2026-11-26 and the builds that record their version, 0.2.1 to 0.3.1, plus earlier ones that recorded none. File size is what moves it, with medians of 0.45 s under 25 KB, 0.96 s between 50 and 100 KB and 2.0 s between 150 KB and the 200 KB cap, counted in the same 1024-byte kilobytes as the cap. Ten other analyses in the same period ended at the 3 s limit with no result, nine of them on files of 128 KB to 184 KB and one on a 41 KB file, and those are not part of the percentiles. A run killed at the limit is recorded 3.03 s to 3.38 s after it started, so the process took up to 0.38 s to die once the limit expired. All of it comes from one machine and one install, so read it as a shape and not as a promise: a cold machine, a busy one or another Python build moves the numbers. The figures above were measured with 0.5.0 and 0.5.1. The version this README pins, 0.7.0, costs about the same on a file with nothing to report (a 12 KB file stays near 0.45 s) and about twice as much on a file that carries findings (a 23 KB file with twelve findings takes about 1.0 s instead of 0.5 s), so the 3 s limit sits closer than the bands suggest. In `on` mode that time is added to the edit, so a smaller file and a quieter mode cost less.
-- Everything is local. The extension makes no network requests and codehygiene runs with `--no-update-check`. The log holds counts, timings, versions and a salted hash of the path: no code, no paths and no text from the findings. Once per session it may also hold a rejected value, at most 16 printable characters of the configuration, or the word `unprintable`. The log is rotated to `shadow.jsonl.1` when it passes 1 MiB, and truncated instead of renamed when another process holds it open.
+- It analyzes files with the extensions codehygiene documents (`.py .ts .tsx .js .jsx .mjs .cjs .rs .go .c .h .cc .cpp .cxx .hpp .zig .java .cs .lua`), up to 200 KB, outside `node_modules`, `.git`, `.venv`, `venv`, `dist`, `build`, `target` and `__pycache__`.
+- At most two analyses are accepted at once and at most eight wait; the rest are skipped. They run one after another inside a single worker thread, because the scorer is synchronous. The 3 s limit counts the wait for a turn as well as the wait for a free slot, so an edit is never held longer than that. A newer edit of the same file replaces the pending analysis. A file that changes while it is being analyzed produces no note.
+- Each analysis runs in a worker thread that loads the scorer and unpacks the model once, then answers every analysis after it. Nothing is started as a process. On this package's own source and test files the round trip measures 25 ms to 235 ms, the first one included, which pays for the worker and the model. A synthetic file at the 200 KB cap takes about 2 s, so the 3 s limit is closer on large files, and in `on` mode that time is added to the edit. The figures come from one machine (Windows, Node 26) and one install: read them as a shape, not as a promise.
+- The JavaScript scorer and the Python command line it replaces agree on this package's own 17 source and test files at threshold 0.55: same kinds, same counts, and the same scores once rounded to four decimals. The widest gap in a raw probability was 5e-5, which is the difference between single and double precision rather than a different judgement. The script that compares them is not part of this package.
+- Everything is local. The extension makes no network requests, and the upstream update check is never run. The log holds counts, timings, versions, the engine that produced them and a salted hash of the path: no code, no paths and no text from the findings. Once per session it may also hold a rejected value, at most 16 printable characters of the configuration, or the word `unprintable`. The log is rotated to `shadow.jsonl.1` when it passes 1 MiB, and truncated instead of renamed when another process holds it open.
 - `config.json` holds only the settings above. If it cannot be parsed it is copied to `config.json.bad` before a new one is written, so a file edited by hand is recoverable but stays in the install folder.
 - codehygiene scores the whole file, not the lines you changed, so older problems can show up after a small edit in `shadow` and `on`. `fix` filters them out.
 - The score is sensitive: a small harmless edit can move a file's score a lot, and the findings are heuristic. In `fix` mode an agent can still act on a wrong finding; the notes tell it to skip fixes that change behavior.
 - Moving the pin from 0.5.1 to 0.7.0 cut the diagnostics reported on this package's own 14 source and test files, at threshold 0.55, from 102 to 24, both counts taken on the tree that ships this line. That is how many flags came out, not how right they are: without labelling each one, fewer flags could also mean fewer real problems caught. 0.7.0 also dropped the naming, ceremony and swallowed-error circuits and reports six geometric kinds instead.
+- The worker is a thread of the Pi process, not a sandbox: the scorer runs with the same permissions as the extension. It keeps the analysis off the thread that draws the interface, and it is ended when it misses its deadline, but it is not a security boundary. See [SECURITY.md](https://github.com/Yivas/pi-code-hygiene/blob/main/SECURITY.md).
+
+## Troubleshooting
+
+`/hygiene status` says `install: ok` or the reason it is not, and `/hygiene` then `Installation` lists the folder, `engine.js` and `weights.npz`, says which of them is missing, and runs a real analysis when you accept the check. The reasons are:
+
+- `engine_missing` or `weights_missing`: one of the two files is not in `src/codehygiene` under the install folder. Check out the pinned commit again.
+- `manifest_missing` or `manifest_invalid`: `manifest.sha256` is absent, unreadable, or does not pin both files. Rebuild it with the commands above.
+- `pin_mismatch`: a file does not hash to its line in the manifest. Something in that folder changed; reading the difference is up to you before you fix the hashes.
+
+While an install problem lasts, every edit is recorded as skipped and nothing is analyzed. A record with `outcome` `timeout` means the analysis missed the 3 s deadline: the worker is ended and a later edit starts a new one, so the next analysis is unaffected. `worker_error` means the worker or the scorer failed; nothing is shown to the agent, the worker is ended and the next edit starts a new one. `worker_restart` is what an analysis that was still waiting gets when a different one ran out of time and the worker had to be replaced: it never started, so it is not a failure of the scorer. A file over the 200 KB cap, or in a folder such as `node_modules` or `dist`, is skipped on purpose and says so with `skip` in the record.
+
+A note that says `other` instead of a kind name means the scorer reported a kind this version of the extension does not know. It reaches no note text and no log line beyond the word, by design.
 
 ## Keeping up with codehygiene
 

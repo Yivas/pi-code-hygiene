@@ -10,29 +10,49 @@ const ACTIVATION = Symbol.for("pi-code-hygiene.activation");
 
 export const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-export const report = (squiggles) => JSON.stringify({ score: 0.29, squiggles });
+// What src/analyze.js resolves for a set of squiggles: the score, the squiggles as the worker sends
+// them, and the findings a caller can place in a file, best first.
+export function analysis(squiggles = [], score = 0.29) {
+  const findings = squiggles
+    .filter((item) => Number.isInteger(item?.line) && typeof item?.probability === "number")
+    .map(({ line, kind, probability }) => ({ line, kind, probability }))
+    .sort((a, b) => b.probability - a.probability);
+  return { score, squiggles, findings };
+}
 
-// A fake Pi host and a fake codehygiene install in a temp folder. Nothing here runs Python.
-// `mode: null` leaves PI_CODE_HYGIENE_MODE unset, which is what the configuration tests need:
-// with the variable set, the environment outranks the file and the file would never be read.
+// What src/analyze.js rejects with: the extension reads the reason and never the message.
+export function failure(reason) {
+  const error = new Error(`analysis ${reason}`);
+  error.reason = reason;
+  return error;
+}
+
+// A fake Pi host and a fake install in a temp folder. Nothing here starts a worker or a process:
+// the analysis is answered by `analyzer.impl`, which is what the worker thread would answer.
+// `mode: null` leaves PI_CODE_HYGIENE_MODE unset, which is what the configuration tests need: with
+// the variable set, the environment outranks the file and the file would never be read.
 export function setup(t, { mode = "shadow", install = true, config } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-code-hygiene-"));
   const home = join(root, "home");
   const project = join(root, "project");
   const packageDir = join(home, "src", "codehygiene");
-  const python = join(home, "python-stub");
+  const enginePath = join(packageDir, "engine.js");
+  const weightsPath = join(packageDir, "weights.npz");
   mkdirSync(packageDir, { recursive: true });
   mkdirSync(project, { recursive: true });
   if (install) {
-    writeFileSync(python, "stub");
-    writeFileSync(join(packageDir, "__main__.py"), "main");
-    writeFileSync(join(home, "manifest.sha256"), `${sha256("main")} *codehygiene/__main__.py\n`);
+    writeFileSync(enginePath, "engine");
+    writeFileSync(weightsPath, "weights");
+    writeFileSync(
+      join(home, "manifest.sha256"),
+      `${sha256("engine")} *codehygiene/engine.js\n${sha256("weights")} *codehygiene/weights.npz\n`,
+    );
   }
 
   const saved = { ...process.env };
   // A shell that exported these would otherwise decide what the test reads.
   for (const key of Object.keys(process.env)) if (key.startsWith("PI_CODE_HYGIENE_")) delete process.env[key];
-  Object.assign(process.env, { PI_CODE_HYGIENE_HOME: home, PI_CODE_HYGIENE_PYTHON: python });
+  process.env.PI_CODE_HYGIENE_HOME = home;
   if (mode !== null && mode !== undefined) process.env.PI_CODE_HYGIENE_MODE = mode;
   if (config !== undefined) writeFileSync(join(home, "config.json"), JSON.stringify(config, null, 2));
   t.after(() => {
@@ -45,21 +65,34 @@ export function setup(t, { mode = "shadow", install = true, config } = {}) {
 
   const handlers = new Map();
   const commands = new Map();
-  const calls = [];
-  const host = {
-    execImpl: async () => ({ stdout: report([{ line: 3, kind: "deep_nesting", probability: 0.9 }]), stderr: "", code: 0 }),
-    on: (event, handler) => handlers.set(event, handler),
-    registerCommand: (name, definition) => commands.set(name, definition),
-    exec: (command, args, options) => {
-      calls.push({ command, args, options });
-      return host.execImpl(command, args, options);
+  const execCalls = [];
+  const analyzer = {
+    calls: [],
+    closed: 0,
+    impl: async () => analysis([{ line: 3, kind: "deep_nesting", probability: 0.9 }]),
+    analyze(text, options) {
+      analyzer.calls.push({ text, ...options });
+      return analyzer.impl(text, options);
+    },
+    close: () => {
+      analyzer.closed++;
     },
   };
-  codeHygiene(host);
+  const host = {
+    on: (event, handler) => handlers.set(event, handler),
+    registerCommand: (name, definition) => commands.set(name, definition),
+    // The extension does not start processes any more; a host that is asked to fails the test that
+    // would otherwise pass on a silent regression.
+    exec: (...args) => {
+      execCalls.push(args);
+      throw new Error("pi.exec must not be called");
+    },
+  };
+  codeHygiene(host, { createAnalyzer: () => analyzer });
 
   const logFile = join(home, "state", "shadow.jsonl");
   return {
-    home, project, python, packageDir, calls, host, commands,
+    home, project, packageDir, enginePath, weightsPath, analyzer, execCalls, host, commands,
     configPath: join(home, "config.json"),
     // A command context: scripted answers for the dialogs, and a record of every notification.
     ctx: ({ hasUI = true, answers = [] } = {}) => {

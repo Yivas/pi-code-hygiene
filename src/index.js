@@ -9,15 +9,16 @@
 // must not slow the agent down or change what it sees.
 //
 //
-// codehygiene itself (Python + numpy) is installed outside this package, under
+// codehygiene itself (JavaScript, no dependencies) is installed outside this package, under
 // $PI_CODE_HYGIENE_HOME (default %LOCALAPPDATA%/pi-hygiene):
-//   venv/             Python with numpy
-//   src/codehygiene/  checkout of brianbell-x/codehygiene, pinned to a commit
-//   manifest.sha256   hashes of the files that get loaded, in `sha256sum` format
+//   src/codehygiene/  checkout of brianbell-x/codehygiene, pinned to a commit: engine.js and
+//                     weights.npz are the whole analyser
+//   manifest.sha256   hashes of those two files, in `sha256sum` format
 //   config.json       mode, threshold and limits; see config.js
 //   mode              optional legacy file, still read, never written
 //   state/            shadow log and salt
-// PI_CODE_HYGIENE_MODE overrides the configured mode; PI_CODE_HYGIENE_PYTHON overrides the interpreter.
+// PI_CODE_HYGIENE_MODE overrides the configured mode. The scoring runs in a worker thread, see
+// analyze.js; no interpreter is started and nothing is executed outside that worker.
 //
 // Every log line carries the version of the module that wrote it, and start-up writes one line per
 // session with that version and whether the copy on disk is another one. `/reload` does not
@@ -25,9 +26,10 @@
 // mismatch shows up instead of being guessed.
 
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createAnalyzer } from "./analyze.js";
 import { createCommand } from "./command.js";
 import { DEFAULTS, formatThreshold, readConfig, resolveHome, writeConfig } from "./config.js";
 import { createFixTurn, FIX_GUIDELINE } from "./fix.js";
@@ -54,9 +56,13 @@ const MAX_RUNNING = 2;
 const MAX_QUEUED = 8;
 const RUN_TIMEOUT_MS = 3000;
 const MIN_RUN_MS = 500;
-const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_SNAPSHOTS = 256;
+// The two files the manifest has to pin: the scorer and the model it reads.
+const PINNED = ["engine.js", "weights.npz"];
+// Which implementation produced a result. A record written before this change came from the Python
+// command line; the field is what tells them apart in a log that spans an upgrade.
+const ENGINE = "js";
 
 // Read once, when the module is evaluated: a module that is already in memory keeps reporting the
 // version that was on disk when it was loaded, which is exactly what is running.
@@ -69,7 +75,9 @@ const LOADED_AT = new Date().toISOString();
 const ACTIVATION = Symbol.for("pi-code-hygiene.activation");
 let activations = 0;
 
-export default function codeHygiene(pi) {
+// `extensionOptions.createAnalyzer` is the seam the tests use to answer without a worker thread; it
+// has the shape of the factory in analyze.js.
+export default function codeHygiene(pi, extensionOptions = {}) {
   const activation = { id: `${process.pid}-${++activations}`, version: VERSION, closed: false };
   const previous = globalThis[ACTIVATION];
   globalThis[ACTIVATION] = activation;
@@ -79,20 +87,30 @@ export default function codeHygiene(pi) {
   let runtimeCache;
   function runtime() {
     const home = resolveHome();
-    const python =
-      process.env.PI_CODE_HYGIENE_PYTHON ??
-      join(home, "venv", process.platform === "win32" ? join("Scripts", "python.exe") : join("bin", "python"));
-    const key = `${home}|${python}`;
-    if (runtimeCache?.key !== key) {
+    if (runtimeCache?.key !== home) {
+      // A worker still holding the previous install would answer with a model that is not there.
+      runtimeCache?.analyzer?.close();
+      const packageDir = join(home, "src", "codehygiene");
       runtimeCache = {
-        key,
+        key: home,
         home,
-        python,
-        packageDir: join(home, "src", "codehygiene"),
+        packageDir,
+        enginePath: join(packageDir, "engine.js"),
+        weightsPath: join(packageDir, "weights.npz"),
         log: createLog(join(home, "state")),
+        analyzer: undefined,
       };
     }
     return runtimeCache;
+  }
+
+  // The analysis side, created on the first analysis of this install and kept for the next one: the
+  // worker loads the model once. Nothing is created until an analysis needs it.
+  const makeAnalyzer = extensionOptions.createAnalyzer ?? createAnalyzer;
+  function analyzer() {
+    const current = runtime();
+    current.analyzer ??= makeAnalyzer({ enginePath: current.enginePath, weightsPath: current.weightsPath });
+    return current.analyzer;
   }
 
   if (previous && !previous.closed) {
@@ -150,18 +168,23 @@ export default function codeHygiene(pi) {
     return installState || undefined;
   }
 
-  // The one place that builds the codehygiene command line, so the analysis and the menu's check
-  // cannot drift apart.
-  async function runCodehygiene({ file, thresholdCents, signal, timeout }) {
-    const { python, packageDir } = runtime();
-    // The path is absolute, so it cannot be read as an option, and pi.exec uses no shell.
-    // -I ignores PYTHON* variables and the user site; -B writes no .pyc files.
-    const args = [
-      "-I", "-B", packageDir, file, "--json", "--no-update-check", "--threshold", formatThreshold(thresholdCents),
-    ];
-    const startedAt = performance.now();
-    const result = await pi.exec(python, args, { signal, timeout: Math.round(timeout), maxBuffer: MAX_OUTPUT_BYTES });
-    return { result, ms: Math.round(performance.now() - startedAt) };
+  // The one place that runs an analysis, so the edit path and the menu's check cannot drift apart.
+  // A failure comes back as a reason instead of an exception: the caller records it, and no caller
+  // of this extension is ever shown an error.
+  async function runAnalysis({ text, thresholdCents, signal, timeout }) {
+    try {
+      const result = await analyzer().analyze(text, {
+        // The threshold is kept in cents so a value typed by hand cannot drift in floating point.
+        threshold: thresholdCents / 100,
+        signal,
+        timeoutMs: Math.round(timeout),
+      });
+      return { result };
+    } catch (error) {
+      // analyze.js rejects with a typed reason; anything else is a bug and the caller records it.
+      if (typeof error?.reason !== "string") throw error;
+      return { failure: error.reason };
+    }
   }
 
   // Resolves to the text of the note to show ("" for none) and logs one record. If something
@@ -191,13 +214,13 @@ export default function codeHygiene(pi) {
         const remaining = RUN_TIMEOUT_MS - (startedAt - queuedAt);
         if (remaining < MIN_RUN_MS) return dropped(record, "busy", file);
 
-        const { result } = await runCodehygiene({
-          file,
+        const { result, failure } = await runAnalysis({
+          text: before.text,
           thresholdCents: snapshot.values.thresholdCents,
           signal: controller.signal,
           timeout: remaining,
         });
-        const outcome = describeRun(result, controller.signal.aborted);
+        const outcome = failure ? { outcome: failure, findings: [] } : describeAnalysis(result);
         // Findings describe the file as it was analyzed; if it changed meanwhile they are stale.
         const stale = snapshotOf(file)?.sha !== before.sha;
         const { findings, ...counts } = outcome;
@@ -315,6 +338,7 @@ export default function codeHygiene(pi) {
     latestTicket.set(file, ticket);
     const base = {
       v: VERSION,
+      engine: ENGINE,
       mode: currentMode,
       tool: event.toolName,
       ext: extname(file).toLowerCase(),
@@ -367,6 +391,7 @@ export default function codeHygiene(pi) {
     runtime().log.write({
       outcome: "session",
       v: VERSION,
+      engine: ENGINE,
       reason: typeof event?.reason === "string" ? event.reason : "unknown",
       mode: snapshot.values.mode,
       mode_raw: snapshot.rawMode,
@@ -375,6 +400,10 @@ export default function codeHygiene(pi) {
       max_findings: snapshot.values.maxFindings,
       rounds: snapshot.values.rounds,
       schema: snapshot.schema,
+      // An install that cannot run leaves every edit unanalysed and says nothing on screen, so the
+      // one line per session is where it shows. "ok" is written too, so an absent field never has
+      // to be read as either state.
+      install: installProblem() ?? "ok",
       loaded_at: LOADED_AT,
       disk_version: disk,
       stale: disk !== VERSION,
@@ -384,6 +413,9 @@ export default function codeHygiene(pi) {
   pi.on("session_shutdown", () => {
     activation.closed = true;
     shutdown.abort();
+    // The worker and the model belong to the session that started them; the next session creates
+    // its own on the first analysis.
+    runtime().analyzer?.close();
   });
 
   // A second copy in the same process could try to register the same name; a name clash must not
@@ -412,44 +444,28 @@ export default function codeHygiene(pi) {
         const reason = checkInstall(runtime());
         return { ok: reason === "", reason };
       },
+      // The same analyzer the edits use, on a fixed sample: a check that passes says the scorer ran
+      // and found what it should, not only that a file existed.
       check: async () => {
-        const { home } = runtime();
-        const sample = join(home, "state", `check-${process.pid}-${Date.now()}.py`);
+        const release = await limiter.acquire().catch(() => undefined);
+        if (!release) return { ok: false, reason: "busy" };
         try {
-          mkdirSync(join(home, "state"), { recursive: true });
-          writeFileSync(sample, CHECK_SAMPLE, "utf8");
-          const release = await limiter.acquire().catch(() => undefined);
-          if (!release) return { ok: false, reason: "busy" };
-          try {
-            const controller = shutdown;
-            const thresholdCents = readConfig(home).values.thresholdCents;
-            const run = await runCodehygiene({
-              file: sample,
-              thresholdCents,
-              signal: controller.signal,
-              timeout: RUN_TIMEOUT_MS,
-            });
-            const outcome = describeRun(run.result, controller.signal.aborted);
-            return {
-              ok: outcome.outcome === "ok",
-              outcome: outcome.outcome,
-              findings: outcome.findings?.length ?? 0,
-              score: outcome.score,
-              exit: run.result.code,
-              stderr: typeof run.result.stderr === "string" ? run.result.stderr.slice(-400) : "",
-              ms: run.ms,
-            };
-          } finally {
-            release();
-          }
+          const startedAt = performance.now();
+          const { result, failure } = await runAnalysis({
+            text: CHECK_SAMPLE,
+            thresholdCents: readConfig(runtime().home).values.thresholdCents,
+            signal: shutdown.signal,
+            timeout: RUN_TIMEOUT_MS,
+          });
+          const ms = Math.round(performance.now() - startedAt);
+          if (failure) return { ok: false, reason: failure, ms };
+          return { ok: true, findings: result.findings.length, score: roundScore(result.score), ms };
         } catch (error) {
+          // A worker that cannot even start rejects without a reason; the check reports it instead of
+          // letting it escape through the command that asked for it.
           return { ok: false, reason: error instanceof Error ? error.name : "unknown" };
         } finally {
-          try {
-            unlinkSync(sample);
-          } catch {
-            // A leftover sample in the state folder is harmless.
-          }
+          release();
         }
       },
       write: (patch) => writeConfig(runtime().home, patch),
@@ -460,10 +476,10 @@ export default function codeHygiene(pi) {
   }
 }
 
-// A deep nesting pyramid: enough for a check to prove that codehygiene really ran and found
-// something, instead of only proving that a process started. The swallowed error the previous
-// sample used is not a kind 0.7.0 reports any more. This one scores 0.999 on line 7, above every
-// threshold the configuration allows.
+// A deep nesting pyramid: enough for a check to prove that the scorer really ran and found
+// something, instead of only proving that a file was read. The swallowed error the previous sample
+// used is not a kind 0.7.0 reports any more. This one scores 0.999 on line 7, above every threshold
+// the configuration allows.
 const CHECK_SAMPLE = [
   "def walk(items):",
   "    if items:",
@@ -487,12 +503,13 @@ function readOwnVersion() {
   return "unknown";
 }
 
-// Returns "" when codehygiene can be used, otherwise the reason it cannot. The manifest catches
-// accidental changes to the pinned files; it is not an integrity control against someone who can
-// write to the install folder, who can rewrite the manifest too.
-function checkInstall({ home, python, packageDir }) {
-  if (!existsSync(python)) return "python_missing";
-  if (!existsSync(join(packageDir, "__main__.py"))) return "source_missing";
+// Returns "" when the scorer can be used, otherwise the reason it cannot. The manifest catches
+// accidental changes to the two pinned files; it is not an integrity control against someone who
+// can write to the install folder, who can rewrite the manifest too. Nothing here starts the
+// worker: the analysis only runs once this said yes.
+function checkInstall({ home, enginePath, weightsPath }) {
+  if (!existsSync(enginePath)) return "engine_missing";
+  if (!existsSync(weightsPath)) return "weights_missing";
   let manifest;
   try {
     manifest = readFileSync(join(home, "manifest.sha256"), "utf8");
@@ -501,8 +518,8 @@ function checkInstall({ home, python, packageDir }) {
   }
   const entries = manifest.split(/\r?\n/).filter(Boolean).map((line) => /^([0-9a-f]{64}) [ *](.+)$/.exec(line));
   if (entries.length === 0 || entries.includes(null)) return "manifest_invalid";
-  // The entry point must be pinned, or a manifest listing only the model file would pass.
-  if (!entries.some(([, , path]) => path === "codehygiene/__main__.py")) return "manifest_invalid";
+  // Both files must be pinned: a manifest that listed only the model would run an unhashed scorer.
+  if (!PINNED.every((name) => entries.some(([, , path]) => path === `codehygiene/${name}`))) return "manifest_invalid";
   for (const [, hash, path] of entries) {
     const found = snapshotOf(join(home, "src", path), 50 * 1024 * 1024);
     if (found?.sha !== hash) return "pin_mismatch";
@@ -520,13 +537,13 @@ function targetOf(input, cwd) {
 }
 
 // Only directories below the project count: a checkout that lives under a folder called
-// "build" or "dist" must still be analyzed. Windows paths ignore case.
+// "build" or "dist" must still be analyzed. Windows paths ignore case. A path with glob
+// characters used to be skipped here, because the command line read the file name as a pattern;
+// the analyzer reads the text of the file instead, so there is nothing left to skip.
 function ignoredPath(file, cwd) {
   const inside = relative(cwd, file);
   const parts = (inside.startsWith("..") || isAbsolute(inside) ? file : inside).split(sep);
   if (parts.some((part) => IGNORED_DIRECTORIES.has(part.toLowerCase()))) return "ignored_dir";
-  // codehygiene treats an argument with * ? [ as a glob and crashes on an absolute one.
-  if (/[*?[]/.test(file)) return "glob_chars";
   return undefined;
 }
 
@@ -555,38 +572,30 @@ function snapshotOf(file, maxBytes = MAX_FILE_BYTES, withText = false) {
   }
 }
 
-// Without --check codehygiene exits 0 whenever it produced a result, so any other exit is a crash.
-function describeRun(result, shuttingDown) {
-  // pi.exec kills the process and sets killed when output exceeds maxBuffer, so check that first.
-  if (result.truncated) return { outcome: "truncated", findings: [] };
-  if (result.killed || result.code === null) return { outcome: shuttingDown ? "aborted" : "timeout", findings: [] };
-  if (result.code !== 0) return { outcome: "error", exit: result.code, findings: [] };
-  let parsed;
-  try {
-    parsed = JSON.parse(result.stdout);
-  } catch {
-    return { outcome: "bad_json", findings: [] };
-  }
-  if (typeof parsed?.score !== "number" || !Array.isArray(parsed.squiggles)) return { outcome: "bad_json", findings: [] };
-
+// A kind this package does not know collapses to "other", so a version of the scorer from the
+// future cannot put free text into the log or into a note.
+function describeAnalysis(result) {
   const kinds = {};
   const findings = [];
-  for (const squiggle of parsed.squiggles) {
-    const kind = KINDS.has(squiggle?.kind) ? squiggle.kind : "other";
+  for (const squiggle of result.findings) {
+    const kind = KINDS.has(squiggle.kind) ? squiggle.kind : "other";
     kinds[kind] = (kinds[kind] ?? 0) + 1;
-    if (typeof squiggle?.probability === "number" && Number.isInteger(squiggle?.line)) {
-      findings.push({ line: squiggle.line, kind, probability: squiggle.probability });
-    }
+    findings.push({ line: squiggle.line, kind, probability: roundScore(squiggle.probability) });
   }
-  findings.sort((a, b) => b.probability - a.probability);
   return {
     outcome: "ok",
-    score: parsed.score,
-    squiggles: parsed.squiggles.length,
+    // The command line used to round the score and every probability to four decimals before
+    // printing them; the log keeps that shape.
+    score: roundScore(result.score),
+    squiggles: result.squiggles.length,
     kinds,
     max_probability: findings[0]?.probability ?? 0,
     findings,
   };
+}
+
+function roundScore(value) {
+  return Math.round(value * 10000) / 10000;
 }
 
 // Counts for the log: against the previous analysis of the same file, how many findings were

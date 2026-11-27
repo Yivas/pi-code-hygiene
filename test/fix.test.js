@@ -2,18 +2,18 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import test from "node:test";
 import { RECIPES } from "../src/fix.js";
-import { report, setup } from "./helpers.js";
+import { analysis, failure, setup } from "./helpers.js";
 
 const body = (count, replace = {}) =>
   `${Array.from({ length: count }, (_, i) => replace[i + 1] ?? `x = ${i + 1}`).join("\n")}\n`;
 const finding = (line, kind, probability) => ({ line, kind, probability });
-const answer = (...squiggles) => async () => ({ stdout: report(squiggles), stderr: "", code: 0 });
+const answer = (...squiggles) => async () => analysis(squiggles);
 const noteOf = (result) => result?.content?.[1]?.text;
 
 test("a note lists findings in the code just written, with a recipe, best first", async (t) => {
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(20));
-  env.host.execImpl = answer(
+  env.analyzer.impl = answer(
     finding(11, "deep_nesting", 0.9),
     finding(12, "noisy_comment", 0.7),
     finding(10, "swallowed_error", 0.95),
@@ -42,7 +42,7 @@ test("a note lists findings in the code just written, with a recipe, best first"
 
 test("a new file counts as all written, and an unreadable one is not analyzed", async (t) => {
   const env = setup(t, { mode: "fix" });
-  env.host.execImpl = answer(finding(14, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(14, "deep_nesting", 0.9));
   assert.match(noteOf(await env.change(`${env.project}/new.py`, body(20), "write")), /line 14: deep_nesting/);
 
   // A file larger than the limit has no baseline, so nothing it holds can be called new.
@@ -55,17 +55,17 @@ test("a second edit that touches a flagged line is the re-check: final pass, the
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(30));
 
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9));
   assert.match(noteOf(await env.change(file, body(30, { 5: "y = 5" }))), /\(pass 1 of 2\)/);
 
   // An unrelated edit: the flagged line is not touched, and the same finding is not repeated.
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9), finding(25, "dense_line", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9), finding(25, "dense_line", 0.9));
   const unrelated = await env.change(file, body(30, { 5: "y = 5", 25: "y = 25" }));
   assert.match(noteOf(unrelated), /line 25: dense_line/);
   assert.doesNotMatch(noteOf(unrelated), /line 5:/);
 
   // The agent edits the flagged line and the finding is still there: one more time, labelled final.
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9));
   const final = await env.change(file, body(30, { 5: "z = 5", 25: "y = 25" }));
   assert.match(noteOf(final), /line 5: deep_nesting/);
   assert.match(noteOf(final), /\(final pass\)$/);
@@ -74,7 +74,7 @@ test("a second edit that touches a flagged line is the re-check: final pass, the
   assert.equal(recheck.round_after, 2);
 
   // Two rounds are all a file gets in a run.
-  env.host.execImpl = answer(finding(7, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(7, "deep_nesting", 0.9));
   assert.equal(await env.change(file, body(30, { 5: "z = 5", 7: "q = 7" })), undefined);
   assert.deepEqual(env.records().at(-1).suppressed, { rounds: 1 });
 });
@@ -82,33 +82,35 @@ test("a second edit that touches a flagged line is the re-check: final pass, the
 test("when the re-check finds nothing left, the file goes quiet and the log says it was resolved", async (t) => {
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(30));
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9));
   await env.change(file, body(30, { 5: "y = 5" }));
 
-  env.host.execImpl = answer();
+  env.analyzer.impl = answer();
   assert.equal(await env.change(file, body(30, { 5: "if y: pass" })), undefined);
   const record = env.records().at(-1);
   assert.equal(record.recheck, true);
   assert.equal(record.resolved_flagged, 1);
 
-  env.host.execImpl = answer(finding(9, "dense_line", 0.9));
+  env.analyzer.impl = answer(finding(9, "dense_line", 0.9));
   assert.equal(await env.change(file, body(30, { 5: "if y: pass", 9: "w = 9" })), undefined);
 });
 
 test("an edit whose analysis failed does not count as the re-check of a note it never answered", async (t) => {
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(30));
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9));
   await env.change(file, body(30, { 5: "y = 5" }));
 
   // The analysis crashes; the edit still happened, right next to the line the note named (line 6
   // is within the margin of line 5).
-  env.host.execImpl = async () => ({ stdout: "", stderr: "boom", code: 3 });
+  env.analyzer.impl = async () => {
+    throw failure("worker_error");
+  };
   assert.equal(await env.change(file, body(30, { 5: "y = 5", 6: "z = 6" })), undefined);
 
   // An unrelated edit must not be taken for the answer to that note, even though the crashed edit
   // touched the neighbourhood: only the file as it stands after that edit is compared.
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9), finding(20, "dense_line", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9), finding(20, "dense_line", 0.9));
   const unrelated = await env.change(file, body(30, { 5: "y = 5", 6: "z = 6", 20: "w = 20" }));
   assert.match(noteOf(unrelated), /line 20: dense_line/);
   assert.match(noteOf(unrelated), /\(pass 1 of 2\)$/);
@@ -124,7 +126,7 @@ test("an edit whose analysis failed does not count as the re-check of a note it 
 test("a write after a note counts as the re-check", async (t) => {
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(30));
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9));
   await env.change(file, body(30, { 5: "y = 5" }));
   const rewrite = await env.change(file, body(30, { 5: "y = 5", 8: "y = 8" }), "write");
   assert.match(noteOf(rewrite), /\(final pass\)$/);
@@ -138,7 +140,7 @@ test("a file gets at most three notes, and a run at most eight", async (t) => {
   const found = [];
   for (const line of [3, 6, 9, 12]) {
     found.push(finding(line, "dense_line", 0.9)); // earlier findings stay while nobody fixes them
-    env.host.execImpl = answer(...found);
+    env.analyzer.impl = answer(...found);
     text = { ...text, [line]: `y = ${line}` };
     shown.push(Boolean(await env.change(file, body(40, text))));
   }
@@ -147,7 +149,7 @@ test("a file gets at most three notes, and a run at most eight", async (t) => {
 
   const run = [];
   for (let i = 1; i <= 9; i++) {
-    env.host.execImpl = answer(finding(3, "deep_nesting", 0.9));
+    env.analyzer.impl = answer(finding(3, "deep_nesting", 0.9));
     run.push(Boolean(await env.change(env.write(`f${i}.py`, body(10)), body(10, { 3: "y = 3" }))));
   }
   // Three notes went to a.py, so five more fit before the run runs out.
@@ -155,7 +157,7 @@ test("a file gets at most three notes, and a run at most eight", async (t) => {
   assert.deepEqual(env.records().at(-1).suppressed, { run_cap: 1 });
 
   env.startRun({});
-  env.host.execImpl = answer(finding(3, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(3, "deep_nesting", 0.9));
   assert.ok(await env.change(env.write("g.py", body(10)), body(10, { 3: "y = 3" })));
 });
 
@@ -168,7 +170,7 @@ test("every kind 0.7.0 emits has its own recipe, and a note carries it", async (
   }
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(20));
-  env.host.execImpl = answer(finding(11, "repetitive_structure", 0.95));
+  env.analyzer.impl = answer(finding(11, "repetitive_structure", 0.95));
   const note = noteOf(await env.change(file, body(20, { 11: "y = 11" })));
   assert.ok(note.includes(`line 11: repetitive_structure (0.95) -> ${RECIPES.repetitive_structure}`), note);
 });
@@ -177,7 +179,7 @@ test("a note stays within its character budget, dropping the weakest finding, an
   // Three findings on purpose: with the default of two the note fits and the trim never runs.
   const env = setup(t, { mode: "fix", config: { maxFindings: 3 } });
   const file = env.write("a.py", body(1200));
-  env.host.execImpl = answer(
+  env.analyzer.impl = answer(
     finding(1005, "special_casing", 0.99),
     finding(1006, "duplicate_block", 0.99),
     finding(1007, "special_casing", 0.98),
@@ -193,7 +195,7 @@ test("a blank line inserted at the top is blamed on the top, not on the last bla
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(40, { 2: "", 30: "" }));
   // A finding on untouched line 32 must not be called the agent's; the one on the new blank line is.
-  env.host.execImpl = answer(finding(32, "cramped_layout", 0.9), finding(3, "dense_line", 0.9));
+  env.analyzer.impl = answer(finding(32, "cramped_layout", 0.9), finding(3, "dense_line", 0.9));
   const lines = body(40, { 2: "", 30: "" }).split("\n");
   lines.splice(1, 0, "");
   const note = noteOf(await env.change(file, lines.join("\n")));
@@ -204,7 +206,7 @@ test("a blank line inserted at the top is blamed on the top, not on the last bla
 test("without a baseline there are no notes, and only fix mode takes one", async (t) => {
   const env = setup(t, { mode: "on" });
   const file = env.write("a.py", body(20));
-  env.host.execImpl = answer(finding(5, "deep_nesting", 0.9));
+  env.analyzer.impl = answer(finding(5, "deep_nesting", 0.9));
 
   // tool_call in `on` mode takes no baseline, so switching to `fix` afterwards finds none.
   env.before(file);
@@ -217,7 +219,7 @@ test("without a baseline there are no notes, and only fix mode takes one", async
   env.before(file, "bash");
   env.before(env.write("notes.txt", "x"));
   env.before(env.write("node_modules/p/index.js", "x"));
-  assert.equal(env.calls.length, 1);
+  assert.equal(env.analyzer.calls.length, 1);
 });
 
 test("the rule joins the system prompt in fix mode, once, and in no other mode", async (t) => {
@@ -241,7 +243,7 @@ test("the rule joins the system prompt in fix mode, once, and in no other mode",
 test("the log has counts only, never line text", async (t) => {
   const env = setup(t, { mode: "fix" });
   const file = env.write("a.py", body(12));
-  env.host.execImpl = answer(finding(4, "swallowed_error", 0.9), finding(8, "deep_nesting", 0.8));
+  env.analyzer.impl = answer(finding(4, "swallowed_error", 0.9), finding(8, "deep_nesting", 0.8));
   await env.change(file, body(12, { 4: "secret_marker = 4" }));
   const [record] = env.records();
   assert.equal(record.squiggles, 2);

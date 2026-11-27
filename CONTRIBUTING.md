@@ -16,7 +16,7 @@ Thanks for helping improve `pi-code-hygiene`. Issues and pull requests are welco
 A pull request should:
 
 - explain what changes for the user and why;
-- include a test for any behavior change, written against the public extension (`tool_result` in, tool result and log out), with a stand-in for `pi.exec` so that tests need neither Python nor network;
+- include a test for any behavior change, written against the public extension (`tool_result` in, tool result and log out), with a stand-in for the analyzer (`test/helpers.js` injects one) so that tests need neither the scorer nor the network;
 - keep the code and documentation in English;
 - keep the extension's boundaries: it never marks an edit as failed, never asks the agent to continue, makes no network requests, fails silently, and writes no code, paths or finding text to its log;
 - not add dependencies, telemetry or a second way to run codehygiene without a discussion first;

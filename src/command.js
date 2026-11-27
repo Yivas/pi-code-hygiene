@@ -55,8 +55,8 @@ const MODE_DESC = {
 };
 
 const HELP = {
-  python_missing: "create the venv in the install folder",
-  source_missing: "check out codehygiene at the pinned commit",
+  engine_missing: "check out codehygiene at the pinned commit",
+  weights_missing: "the model file is missing from that checkout",
   manifest_missing: "regenerate manifest.sha256",
   manifest_invalid: "regenerate manifest.sha256",
   pin_mismatch: "the checkout does not match the manifest",
@@ -394,12 +394,13 @@ async function chooseRounds(ctx, deps) {
 }
 
 async function showInstall(ui, deps) {
-  const { home, python, packageDir } = deps.runtime();
+  const { home, enginePath, weightsPath } = deps.runtime();
   const check = deps.installCheck();
   const lines = [
     `install folder: ${home}`,
-    `python: ${python}`,
-    `codehygiene: ${packageDir}`,
+    `engine: ${enginePath}${check.reason === "engine_missing" ? " (missing)" : ""}`,
+    `weights: ${weightsPath}${check.reason === "weights_missing" ? " (missing)" : ""}`,
+    "engine.js scores the code, weights.npz is the model it reads, and manifest.sha256 pins the hash of both",
     check.ok ? "install: ok" : `install: ${check.reason} (${HELP[check.reason] ?? "see the README"})`,
     "this screen does not install or update anything",
   ];
@@ -413,8 +414,7 @@ function checkText(result) {
   if (result.ok) {
     return `check: ran in ${result.ms} ms, score ${result.score ?? "?"}, ${result.findings} findings`;
   }
-  const tail = result.stderr ? `\n${result.stderr}` : "";
-  return `check failed: ${result.reason ?? result.outcome ?? "unknown"}${tail}`;
+  return `check failed: ${result.reason ?? "unknown"}`;
 }
 
 async function resetToDefaults(ui, deps) {

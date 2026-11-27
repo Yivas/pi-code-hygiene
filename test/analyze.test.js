@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { createAnalyzer } from "../src/analyze.js";
+
+// A scorer with the shape of the one upstream ships, so the worker, the messages, the deadlines and
+// the restarts can be tested without the real model or a real install. Markers in the text ask for
+// what each test needs: LOADS reports which worker answered, HANG blocks past any deadline, THROW
+// fails inside the scorer and EXIT kills the thread.
+const ENGINE = [
+  "globalThis.loads = (globalThis.loads ?? 0) + 1;",
+  "export async function unpackNpzBuffer(buffer) { return { bytes: buffer.byteLength }; }",
+  "export function scoreCode(code, weights, threshold) {",
+  '  if (code.includes("EXIT")) process.exit(1);',
+  '  if (code.includes("THROW")) throw new Error("scorer failed");',
+  '  if (code.includes("HANG")) { const end = Date.now() + 5000; while (Date.now() < end); }',
+  "  const squiggles = [];",
+  '  code.split("\\n").forEach((line, index) => {',
+  '    if (line.includes("TODO")) squiggles.push({ line: index + 1, col_start: 1, col_end: 5, probability: 0.9, kind: "comment_echo", message: "upstream text" });',
+  '    if (line.includes("NEST")) squiggles.push({ line: index + 1, col_start: 1, col_end: 5, probability: 0.7, kind: "deep_nesting", message: "upstream text" });',
+  '    if (line.includes("LOADS")) squiggles.push({ line: index + 1, col_start: 1, col_end: 5, probability: 0.5, kind: `loads_${globalThis.loads}`, message: "upstream text" });',
+  "  });",
+  "  return { score: threshold, squiggles };",
+  "}",
+].join("\n");
+
+function install(t) {
+  const root = mkdtempSync(join(tmpdir(), "pi-code-hygiene-engine-"));
+  const enginePath = join(root, "engine.js");
+  writeFileSync(enginePath, ENGINE);
+  const weightsPath = join(root, "weights.npz");
+  writeFileSync(weightsPath, "weights");
+  return { enginePath, weightsPath, root };
+}
+
+// An analyzer over a synthetic install, closed and cleaned up when the test ends.
+function analyzerFor(t) {
+  const { enginePath, weightsPath, root } = install(t);
+  const analyzer = createAnalyzer({ enginePath, weightsPath });
+  t.after(() => {
+    analyzer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return analyzer;
+}
+
+test("an analysis returns the score and the findings, best first, without upstream text", async (t) => {
+  const analyzer = analyzerFor(t);
+  const result = await analyzer.analyze("a\nTODO\nNEST\n", { threshold: 0.6, timeoutMs: 5000 });
+
+  assert.equal(result.score, 0.6);
+  assert.deepEqual(result.findings, [
+    { line: 2, kind: "comment_echo", probability: 0.9 },
+    { line: 3, kind: "deep_nesting", probability: 0.7 },
+  ]);
+  // The message of a squiggle is upstream's text and does not cross the thread boundary.
+  assert.deepEqual(result.squiggles[0], { line: 2, kind: "comment_echo", probability: 0.9 });
+});
+
+test("the model is loaded once per worker and the worker answers the next analysis too", async (t) => {
+  const analyzer = analyzerFor(t);
+  const first = await analyzer.analyze("LOADS\n", { timeoutMs: 5000 });
+  const second = await analyzer.analyze("LOADS\n", { timeoutMs: 5000 });
+  assert.equal(first.findings[0].kind, "loads_1");
+  assert.equal(second.findings[0].kind, "loads_1");
+});
+
+test("a missed deadline rejects as timeout and the next analysis starts a new worker", async (t) => {
+  const analyzer = analyzerFor(t);
+  const started = Date.now();
+  await assert.rejects(analyzer.analyze("HANG\n", { timeoutMs: 50 }), (error) => error.reason === "timeout");
+  assert.ok(Date.now() - started < 2000, "the worker was ended instead of waited for");
+
+  // The counter starts again: this answer comes from a worker that loaded the model once.
+  const after = await analyzer.analyze("LOADS\n", { timeoutMs: 5000 });
+  assert.equal(after.findings[0].kind, "loads_1");
+});
+
+test("a scorer that throws rejects as worker_error and the next analysis still works", async (t) => {
+  const analyzer = analyzerFor(t);
+  await assert.rejects(analyzer.analyze("THROW\n", { timeoutMs: 5000 }), (error) => error.reason === "worker_error");
+  const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("a worker that dies rejects as worker_error and the next analysis still works", async (t) => {
+  const analyzer = analyzerFor(t);
+  await assert.rejects(analyzer.analyze("EXIT\n", { timeoutMs: 5000 }), (error) => error.reason === "worker_error");
+  const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("an aborted signal rejects as aborted, and a later analysis is unaffected", async (t) => {
+  const analyzer = analyzerFor(t);
+  const controller = new AbortController();
+  const running = analyzer.analyze("HANG\n", { signal: controller.signal, timeoutMs: 5000 });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(running, (error) => error.reason === "aborted");
+
+  // The controller of a session that ended does not reach the next analysis.
+  const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("a job queued behind one that ran out of time is told the worker restarted", async (t) => {
+  const analyzer = analyzerFor(t);
+  const hanging = analyzer.analyze("HANG\n", { timeoutMs: 50 });
+  const waiting = analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  await assert.rejects(hanging, (error) => error.reason === "timeout");
+  // The second one never got its turn: the scorer did not fail it, the worker was restarted.
+  await assert.rejects(waiting, (error) => error.reason === "worker_restart");
+  const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("close() ends the worker and leaves the analyzer able to start another one", async (t) => {
+  const analyzer = analyzerFor(t);
+  await analyzer.analyze("LOADS\n", { timeoutMs: 5000 });
+  analyzer.close();
+  const after = await analyzer.analyze("LOADS\n", { timeoutMs: 5000 });
+  assert.equal(after.findings[0].kind, "loads_1");
+});
+
+test("an engine that is not there rejects instead of hanging", async (t) => {
+  const { weightsPath, root } = install(t);
+  const analyzer = createAnalyzer({ enginePath: join(root, "missing.js"), weightsPath });
+  t.after(() => {
+    analyzer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  await assert.rejects(analyzer.analyze("TODO\n", { timeoutMs: 5000 }), (error) => error.reason === "worker_error");
+});

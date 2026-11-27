@@ -12,7 +12,13 @@ function fakeDeps(overrides = {}) {
     version: "0.3.0",
     loadedAt: "2026-11-18T05:00:00.000Z",
     dialogTimeoutMs: 30,
-    runtime: () => ({ home: "C:/home", python: "C:/home/python.exe", packageDir: "C:/home/src/codehygiene", log: {} }),
+    runtime: () => ({
+      home: "C:/home",
+      packageDir: "C:/home/src/codehygiene",
+      enginePath: "C:/home/src/codehygiene/engine.js",
+      weightsPath: "C:/home/src/codehygiene/weights.npz",
+      log: {},
+    }),
     configuration: () => ({
       values: { ...DEFAULTS },
       sources: { mode: "default", thresholdCents: "default", maxFindings: "default", rounds: "default" },
@@ -275,10 +281,49 @@ test("check reports success and failure in plain words", async () => {
   await createCommand(ok.deps).handler("check", ui([], { notes }));
   assert.match(notes[0].text, /ran in 350 ms, score 0\.8, 2 findings/);
 
-  const bad = fakeDeps({ check: async () => ({ ok: false, outcome: "error", exit: 1, stderr: "traceback" }) });
+  const bad = fakeDeps({ check: async () => ({ ok: false, reason: "timeout", ms: 3000 }) });
   await createCommand(bad.deps).handler("check", ui([], { notes }));
-  assert.match(notes[1].text, /check failed: error/);
-  assert.match(notes[1].text, /traceback/);
+  assert.match(notes[1].text, /check failed: timeout/);
+});
+
+// The installation screen is the body of the confirmation dialog, not a notification: this context
+// keeps what the dialog was given and answers it from a queue, so the menu still closes.
+test("the installation screen lists the paths and names the piece that is missing", async () => {
+  const panels = [];
+  const notes = [];
+  const context = (answers) => {
+    const queue = [...answers];
+    return {
+      hasUI: true,
+      ui: {
+        select: async (_title, lines) => {
+          const wanted = queue.shift();
+          return wanted === undefined ? undefined : lines.find((line) => line.startsWith(wanted));
+        },
+        confirm: async (_title, body) => {
+          panels.push(body);
+          return queue.shift();
+        },
+        notify: (text, level) => notes.push({ text, level }),
+      },
+    };
+  };
+
+  // Accepting the check inside that screen shows the result of a real analysis.
+  await createCommand(fakeDeps().deps).handler("", context(["Installation", true]));
+  const [screen] = panels;
+  assert.match(screen, /install folder: C:\/home/);
+  assert.match(screen, /engine: C:\/home\/src\/codehygiene\/engine\.js/);
+  assert.match(screen, /weights: C:\/home\/src\/codehygiene\/weights\.npz/);
+  assert.match(screen, /manifest\.sha256/);
+  assert.match(screen, /install: ok/);
+  assert.match(notes[0].text, /check: ran in 350 ms, score 0\.8, 2 findings/);
+
+  const broken = fakeDeps({ installCheck: () => ({ ok: false, reason: "weights_missing" }) });
+  await createCommand(broken.deps).handler("", context(["Installation", false]));
+  assert.match(panels[1], /weights: .*weights\.npz \(missing\)/);
+  assert.match(panels[1], /install: weights_missing \(the model file is missing from that checkout\)/);
+  assert.doesNotMatch(panels[1], /engine: .*\(missing\)/);
 });
 
 test("the log view lists the counts and the last lines", async () => {
@@ -456,7 +501,7 @@ test("no two entries render the same line, at any width", () => {
   const entries = [
     { key: "a", label: "Status and diagnostics", desc: "version, install, log" },
     { key: "b", label: "Status and diagnostics 2", desc: "version, install, log" },
-    { key: "c", label: "Installation", desc: "python missing: create the venv" },
+    { key: "c", label: "Installation", desc: "engine missing: check out the pin" },
     { key: "d", label: "Exit", desc: "close the menu" },
   ];
   for (let width = 40; width <= 78; width++) {

@@ -3,7 +3,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import codeHygiene from "../src/index.js";
-import { report, setup, sha256, until } from "./helpers.js";
+import { analysis, failure, setup, sha256, until } from "./helpers.js";
 
 const OWN = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));
 
@@ -14,9 +14,13 @@ test("shadow mode records an analysis and leaves the tool result alone", async (
   assert.equal(env.fire("edit", file), undefined);
   const [record] = await until(() => env.records().filter((r) => r.outcome), "a record");
 
-  assert.deepEqual(env.calls[0].args, ["-I", "-B", env.packageDir, file, "--json", "--no-update-check", "--threshold", "0.55"]);
-  assert.equal(env.calls[0].command, env.python);
+  // The analyzer gets the text of the file and the configured threshold, and no process starts.
+  assert.equal(env.analyzer.calls.length, 1);
+  assert.equal(env.analyzer.calls[0].text, "password = 'hunter2'\n");
+  assert.equal(env.analyzer.calls[0].threshold, 0.55);
+  assert.equal(env.execCalls.length, 0);
   assert.equal(record.outcome, "ok");
+  assert.equal(record.engine, "js");
   assert.equal(record.squiggles, 1);
   assert.deepEqual(record.kinds, { deep_nesting: 1 });
   assert.equal(record.mode, "shadow");
@@ -29,16 +33,13 @@ test("shadow mode records an analysis and leaves the tool result alone", async (
 
 test("on mode appends a short note, never an error, and does not repeat an identical note", async (t) => {
   const env = setup(t, { mode: "on" });
-  env.host.execImpl = async () => ({
-    stdout: report([
+  env.analyzer.impl = async () =>
+    analysis([
       { line: 5, kind: "noisy_comment", probability: 0.7 },
       { line: 9, kind: "swallowed_error", probability: 0.95 },
       { line: 2, kind: "free text from a future version", probability: 0.6 },
       { line: 7, kind: "deep_nesting", probability: 0.8 },
-    ]),
-    stderr: "",
-    code: 0,
-  });
+    ]);
   const file = env.write("a.py");
 
   const patch = await env.fire("write", file);
@@ -62,10 +63,10 @@ test("on mode appends a short note, never an error, and does not repeat an ident
 test("on mode repeats a note only when it differs from the previous one for that file", async (t) => {
   const env = setup(t, { mode: "on" });
   const file = env.write("a.py");
-  const outputs = ["deep_nesting", "noisy_comment", "deep_nesting"].map((kind) => report([{ line: 1, kind, probability: 0.9 }]));
+  const outputs = ["deep_nesting", "noisy_comment", "deep_nesting"].map((kind) => analysis([{ line: 1, kind, probability: 0.9 }]));
   const shown = [];
-  for (const stdout of outputs) {
-    env.host.execImpl = async () => ({ stdout, stderr: "", code: 0 });
+  for (const output of outputs) {
+    env.analyzer.impl = async () => output;
     shown.push(Boolean(await env.fire("edit", file)));
   }
   assert.deepEqual(shown, [true, true, true]);
@@ -73,12 +74,13 @@ test("on mode repeats a note only when it differs from the previous one for that
 
 test("a leading @ and a project below a folder named build are handled", async (t) => {
   const env = setup(t);
-  const nested = env.write("build/app/a.py");
+  env.write("build/app/a.py", "nested = 1\n");
   const cwd = join(env.project, "build", "app");
   env.handler({ toolName: "edit", input: { path: "@a.py" } }, { cwd });
   await until(() => env.records().length > 0, "a record");
   assert.equal(env.records()[0].outcome, "ok");
-  assert.equal(env.calls[0].args[3], nested);
+  // A file below a folder named build is still analyzed: its text is what the analyzer got.
+  assert.equal(env.analyzer.calls[0].text, "nested = 1\n");
   // A build folder inside the project is still ignored, in any letter case.
   env.handler({ toolName: "edit", input: { path: "Build/b.py" } }, { cwd: env.project });
   env.write("Build/b.py");
@@ -95,7 +97,7 @@ test("the mode file is read on every edit and a typo means off", async (t) => {
   assert.ok(await env.fire("edit", file));
   writeFileSync(modeFile, "onn\n");
   assert.equal(await env.fire("edit", file), undefined);
-  assert.equal(env.calls.length, 1);
+  assert.equal(env.analyzer.calls.length, 1);
   rmSync(modeFile);
   env.fire("edit", file);
   await until(() => env.records().some((r) => r.mode === "shadow"), "a shadow record");
@@ -149,7 +151,7 @@ test("an unknown mode value is never used and is recorded once, whatever it fell
   await until(warnings, "the warning");
   assert.equal(warnings()[0].value, "loud");
   await until(() => env.records().some((r) => r.mode === "shadow"), "a shadow analysis");
-  assert.equal(env.calls.length, 1);
+  assert.equal(env.analyzer.calls.length, 1);
 
   // A second unknown value in the same session is not reported again.
   process.env.PI_CODE_HYGIENE_MODE = "louder";
@@ -172,17 +174,35 @@ test("a value that cannot be printed safely is recorded as unprintable, and an e
   assert.ok(!env.logText().includes("xxxx"));
 });
 
-test("output over the buffer limit is not counted as a timeout", async (t) => {
+test("a timeout is recorded as such and leaves the tool result alone", async (t) => {
   const env = setup(t, { mode: "on" });
-  env.host.execImpl = async () => ({ stdout: "{", stderr: "", code: 1, killed: true, truncated: true });
+  env.analyzer.impl = async () => {
+    throw failure("timeout");
+  };
   assert.equal(await env.fire("edit", env.write("a.py")), undefined);
-  assert.equal(env.records().at(-1).outcome, "truncated");
+  assert.equal(env.records().at(-1).outcome, "timeout");
 });
 
-test("an exception from the host is recorded with the file id and does not escape", async (t) => {
+test("a worker failure is recorded and the next analysis still works", async (t) => {
   const env = setup(t, { mode: "on" });
-  env.host.execImpl = async () => {
-    throw new Error("spawn failed");
+  let broken = true;
+  env.analyzer.impl = async () => {
+    if (broken) throw failure("worker_error");
+    return analysis([{ line: 1, kind: "deep_nesting", probability: 0.9 }]);
+  };
+  const file = env.write("a.py");
+  assert.equal(await env.fire("edit", file), undefined);
+  assert.equal(env.records().at(-1).outcome, "worker_error");
+  broken = false;
+  const patch = await env.fire("edit", file);
+  assert.match(patch.content.at(-1).text, /line 1: deep_nesting/);
+  assert.equal(env.records().at(-1).outcome, "ok");
+});
+
+test("an unexpected failure is recorded with the file id and does not escape", async (t) => {
+  const env = setup(t, { mode: "on" });
+  env.analyzer.impl = async () => {
+    throw new Error("no reason at all");
   };
   assert.equal(await env.fire("edit", env.write("a.py")), undefined);
   const record = env.records().at(-1);
@@ -199,54 +219,53 @@ test("ignores events and files it should not analyze", async (t) => {
   env.handler({ toolName: "write", input: { path: "c.py" } }, {});
 
   env.fire("write", env.write("node_modules/dep/index.js"));
-  env.fire("write", env.write("dir/[slug].ts"));
   env.fire("write", env.write("big.py", "x = 1\n".repeat(40000)));
-  await until(() => env.records().length >= 3, "skip records");
+  await until(() => env.records().length >= 2, "skip records");
 
-  assert.deepEqual(env.records().map((r) => r.skip).sort(), ["glob_chars", "ignored_dir", "too_large"]);
-  assert.equal(env.calls.length, 0);
+  assert.deepEqual(env.records().map((r) => r.skip).sort(), ["ignored_dir", "too_large"]);
+  assert.equal(env.analyzer.calls.length, 0);
 });
 
-test("failures leave the result untouched and are recorded", async (t) => {
-  const env = setup(t, { mode: "on" });
-  const file = env.write("a.py");
-  const failures = [
-    [{ stdout: "", stderr: "", code: null, killed: true }, "timeout"],
-    [{ stdout: "", stderr: "boom", code: 1 }, "error"],
-    [{ stdout: "not json", stderr: "", code: 0 }, "bad_json"],
-  ];
-  for (const [result, outcome] of failures) {
-    env.host.execImpl = async () => result;
-    assert.equal(await env.fire("edit", file), undefined);
-    assert.equal(env.records().at(-1).outcome, outcome);
-  }
+test("a path with glob characters is analyzed, because the analyzer reads the file's text", async (t) => {
+  const env = setup(t);
+  env.fire("edit", env.write("dir/[slug].ts", "slug = 1\n"));
+  const [record] = await until(() => env.records().filter((r) => r.outcome === "ok"), "an analysis");
+  assert.equal(record.ext, ".ts");
+  assert.equal(env.analyzer.calls[0].text, "slug = 1\n");
 });
 
 test("a broken install runs nothing", async (t) => {
   const env = setup(t, { install: false });
   assert.equal(env.fire("edit", env.write("a.py")), undefined);
   await until(() => env.records().length > 0, "a record");
-  assert.equal(env.records()[0].skip, "python_missing");
-  assert.equal(env.calls.length, 0);
+  assert.equal(env.records()[0].skip, "engine_missing");
+  assert.equal(env.analyzer.calls.length, 0);
+
+  // The model file is the other half of the analyser, and it is named on its own.
+  const unweighted = setup(t, { mode: "on" });
+  rmSync(unweighted.weightsPath);
+  assert.equal(await unweighted.fire("edit", unweighted.write("a.py")), undefined);
+  assert.equal(unweighted.records()[0].skip, "weights_missing");
+  assert.equal(unweighted.analyzer.calls.length, 0);
 
   const tampered = setup(t, { mode: "on" });
-  writeFileSync(join(tampered.packageDir, "__main__.py"), "changed");
+  writeFileSync(tampered.enginePath, "changed");
   assert.equal(await tampered.fire("edit", tampered.write("a.py")), undefined);
   assert.equal(tampered.records()[0].skip, "pin_mismatch");
-  assert.equal(tampered.calls.length, 0);
+  assert.equal(tampered.analyzer.calls.length, 0);
 
-  // A manifest that does not pin the entry point is rejected, however valid its other lines.
+  // A manifest that does not pin the scorer is rejected, however valid its other lines.
   const partial = setup(t, { mode: "on" });
   writeFileSync(join(partial.home, "manifest.sha256"), `${sha256("weights")} *codehygiene/weights.npz\n`);
   assert.equal(await partial.fire("edit", partial.write("a.py")), undefined);
   assert.equal(partial.records()[0].skip, "manifest_invalid");
-  assert.equal(partial.calls.length, 0);
+  assert.equal(partial.analyzer.calls.length, 0);
 });
 
 test("off mode does nothing", async (t) => {
   const env = setup(t, { mode: "off" });
   assert.equal(await env.fire("edit", env.write("a.py")), undefined);
-  assert.equal(env.calls.length, 0);
+  assert.equal(env.analyzer.calls.length, 0);
   assert.equal(env.logText(), "");
 });
 
@@ -255,13 +274,13 @@ test("runs at most two analyses at once and refuses beyond eight waiting", async
   const gates = [];
   let running = 0;
   let peak = 0;
-  env.host.execImpl = () =>
+  env.analyzer.impl = () =>
     new Promise((resolve) => {
       running++;
       peak = Math.max(peak, running);
       gates.push(() => {
         running--;
-        resolve({ stdout: report([]), stderr: "", code: 0 });
+        resolve(analysis([]));
       });
     });
 
@@ -278,7 +297,7 @@ test("runs at most two analyses at once and refuses beyond eight waiting", async
 test("a newer edit of the same file replaces the pending analysis", async (t) => {
   const env = setup(t);
   const gates = [];
-  env.host.execImpl = () => new Promise((resolve) => gates.push(() => resolve({ stdout: report([]), stderr: "", code: 0 })));
+  env.analyzer.impl = () => new Promise((resolve) => gates.push(() => resolve(analysis([]))));
   env.fire("write", env.write("a.py", "a = 1\n"));
   env.fire("write", env.write("b.py", "b = 1\n"));
   await until(() => gates.length === 2, "both slots busy");
@@ -297,22 +316,31 @@ test("a newer edit of the same file replaces the pending analysis", async (t) =>
 test("a file that changes during analysis produces no note", async (t) => {
   const env = setup(t, { mode: "on" });
   const file = env.write("a.py", "a = 1\n");
-  env.host.execImpl = async () => {
+  env.analyzer.impl = async () => {
     writeFileSync(file, "a = 2\n");
-    return { stdout: report([{ line: 1, kind: "deep_nesting", probability: 0.9 }]), stderr: "", code: 0 };
+    return analysis([{ line: 1, kind: "deep_nesting", probability: 0.9 }]);
   };
   assert.equal(await env.fire("edit", file), undefined);
   assert.equal(env.records().at(-1).stale, true);
 });
 
+test("a check that cannot even start reports it instead of throwing", async (t) => {
+  const env = setup(t);
+  // A rejection without a typed reason is what a worker that cannot start produces.
+  env.analyzer.impl = async () => {
+    throw new Error("cannot start");
+  };
+  const command = env.commands.get("hygiene");
+  await command.handler("check", { hasUI: false });
+  const record = await until(() => env.records().find((item) => item.reason === "check_failed"), "the check record");
+  assert.equal(record.outcome, "command");
+});
+
 test("the six kinds 0.7.0 emits reach the log by name, and an unknown one does not", async (t) => {
   const env = setup(t, { mode: "shadow" });
   const emitted = ["deep_nesting", "dense_line", "cramped_layout", "duplicate_block", "repetitive_structure", "comment_echo"];
-  env.host.execImpl = async () => ({
-    stdout: report([...emitted.map((kind, index) => ({ line: index + 1, kind, probability: 0.9 })), { line: 9, kind: "brand_new_kind", probability: 0.9 }]),
-    stderr: "",
-    code: 0,
-  });
+  env.analyzer.impl = async () =>
+    analysis([...emitted.map((kind, index) => ({ line: index + 1, kind, probability: 0.9 })), { line: 9, kind: "brand_new_kind", probability: 0.9 }]);
   await env.fire("edit", env.write("a.py"));
   const record = await until(() => env.records().find((item) => item.outcome === "ok"), "the analysis record");
   for (const kind of emitted) assert.equal(record.kinds[kind], 1, kind);
@@ -340,6 +368,9 @@ test("a session starts with one line saying which version runs and where the mod
   assert.equal(record.reason, "startup");
   assert.equal(record.disk_version, OWN.version);
   assert.equal(record.stale, false);
+  assert.equal(record.engine, "js");
+  // An install that cannot run is visible there instead of only in the skipped records.
+  assert.equal(record.install, "ok");
 });
 
 test("the session line is written even with the mode off", async (t) => {
@@ -351,21 +382,17 @@ test("the session line is written even with the mode off", async (t) => {
   assert.equal(record.mode_raw, "off");
 });
 
-test("the threshold in config.json is the one codehygiene gets", async (t) => {
+test("the threshold in config.json is the one the analyzer gets", async (t) => {
   const env = setup(t, { mode: null, config: { mode: "shadow", threshold: 0.4 } });
   env.fire("edit", env.write("a.py"));
-  await until(() => env.calls.length === 1, "the analysis");
-  assert.equal(env.calls[0].args.at(-1), "0.40");
+  await until(() => env.analyzer.calls.length === 1, "the analysis");
+  assert.equal(env.analyzer.calls[0].threshold, 0.4);
 });
 
 test("the fix rounds come from the configuration", async (t) => {
   const env = setup(t, { mode: null, config: { mode: "fix", rounds: 1 } });
   const file = env.write("a.py", "a = 1\n");
-  env.host.execImpl = async () => ({
-    stdout: report([{ line: 2, kind: "deep_nesting", probability: 0.9 }]),
-    stderr: "",
-    code: 0,
-  });
+  env.analyzer.impl = async () => analysis([{ line: 2, kind: "deep_nesting", probability: 0.9 }]);
   const first = await env.change(file, "a = 1\nb = 2\n");
   assert.match(first.content.at(-1).text, /pass 1 of 1/);
   const second = await env.change(file, "a = 1\nb = 2\nc = 3\n");
@@ -376,9 +403,9 @@ test("the fix rounds come from the configuration", async (t) => {
 test("a mode change in the middle of a call does not reach that call", async (t) => {
   const env = setup(t, { mode: null, config: { mode: "fix" } });
   const file = env.write("a.py", "a = 1\n");
-  env.host.execImpl = async () => {
+  env.analyzer.impl = async () => {
     writeFileSync(join(env.home, "config.json"), JSON.stringify({ version: 1, mode: "on" }));
-    return { stdout: report([{ line: 2, kind: "deep_nesting", probability: 0.9 }]), stderr: "", code: 0 };
+    return analysis([{ line: 2, kind: "deep_nesting", probability: 0.9 }]);
   };
   await env.change(file, "a = 1\nb = 2\n");
   assert.equal(env.records().at(-1).mode, "fix");
@@ -388,14 +415,11 @@ test("a mode change in the middle of a call does not reach that call", async (t)
 
 test("the note limit in config.json applies to on mode", async (t) => {
   const env = setup(t, { mode: null, config: { mode: "on", maxFindings: 1 } });
-  env.host.execImpl = async () => ({
-    stdout: report([
+  env.analyzer.impl = async () =>
+    analysis([
       { line: 2, kind: "deep_nesting", probability: 0.9 },
       { line: 3, kind: "noisy_comment", probability: 0.8 },
-    ]),
-    stderr: "",
-    code: 0,
-  });
+    ]);
   const result = await env.fire("edit", env.write("a.py", "a = 1\n"));
   const note = result.content.at(-1).text;
   assert.equal(note.match(/^ {2}line /gm).length, 1);
@@ -446,15 +470,14 @@ test("a mode written wrong in config.json leaves the mode off, not the default",
   await env.fire("edit", env.write("a.py"));
   const [warning] = await until(() => env.records().filter((r) => r.outcome === "bad_mode"), "the warning");
   assert.equal(warning.value, "loud");
-  // off means no analysis at all: the typo cannot start processes.
-  assert.equal(env.calls.length, 0);
+  // off means no analysis at all: a typo cannot start one.
+  assert.equal(env.analyzer.calls.length, 0);
 });
 
 test("a name clash while registering the command is recorded and does not break the load", async (t) => {
   const env = setup(t);
   const second = {
     on: () => {},
-    exec: async () => ({ stdout: report([]), stderr: "", code: 0 }),
     registerCommand: () => {
       throw new Error("duplicate name");
     },
@@ -470,7 +493,7 @@ test("a second activation takes over and the first one goes quiet", async (t) =>
   await env.fire("edit", file);
   const before = env.records().length;
 
-  const second = { on: () => {}, exec: async () => ({ stdout: report([]), stderr: "", code: 0 }), registerCommand: () => {} };
+  const second = { on: () => {}, registerCommand: () => {} };
   codeHygiene(second);
   const [duplicate] = await until(() => env.records().filter((r) => r.outcome === "duplicate_load"), "the duplicate record");
   assert.equal(duplicate.v, OWN.version);
@@ -482,17 +505,17 @@ test("a second activation takes over and the first one goes quiet", async (t) =>
 test("after a clean shutdown a new activation registers without complaint", async (t) => {
   const env = setup(t);
   env.shutdown();
-  const second = { on: () => {}, exec: async () => ({ stdout: report([]), stderr: "", code: 0 }), registerCommand: () => {} };
+  const second = { on: () => {}, registerCommand: () => {} };
   codeHygiene(second);
   assert.equal(env.records().filter((r) => r.outcome === "duplicate_load").length, 0);
 });
 
 test("shutdown aborts a running analysis and records it as aborted", async (t) => {
   const env = setup(t);
-  env.host.execImpl = (_command, _args, options) =>
-    new Promise((resolve) => options.signal.addEventListener("abort", () => resolve({ stdout: "", stderr: "", code: null, killed: true })));
+  env.analyzer.impl = (_text, options) =>
+    new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(failure("aborted"))));
   env.fire("edit", env.write("a.py"));
-  await until(() => env.calls.length === 1, "the analysis to start");
+  await until(() => env.analyzer.calls.length === 1, "the analysis to start");
   env.shutdown();
   await until(() => env.records().some((r) => r.outcome === "aborted"), "an aborted record");
 });
