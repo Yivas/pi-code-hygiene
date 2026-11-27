@@ -147,7 +147,7 @@ The field names are in `src/index.js`, where the record is written. What the not
 - `config.json` holds only the settings above. If it cannot be parsed it is copied to `config.json.bad` before a new one is written, so a file edited by hand is recoverable but stays in the install folder.
 - codehygiene scores the whole file, not the lines you changed, so older problems can show up after a small edit in `shadow` and `on`. `fix` filters them out.
 - The score is sensitive: a small harmless edit can move a file's score a lot, and the findings are heuristic. In `fix` mode an agent can still act on a wrong finding; the notes tell it to skip fixes that change behavior.
-- Moving the pin from 0.5.1 to 0.7.0 cut the diagnostics reported on this package's own 14 source and test files, at threshold 0.55, from 97 to 24. That is how many flags came out, not how right they are: without labelling each one, fewer flags could also mean fewer real problems caught. 0.7.0 also dropped the naming, ceremony and swallowed-error circuits and reports six geometric kinds instead.
+- Moving the pin from 0.5.1 to 0.7.0 cut the diagnostics reported on this package's own 14 source and test files, at threshold 0.55, from 102 to 24, both counts taken on the tree that ships this line. That is how many flags came out, not how right they are: without labelling each one, fewer flags could also mean fewer real problems caught. 0.7.0 also dropped the naming, ceremony and swallowed-error circuits and reports six geometric kinds instead.
 
 ## Keeping up with codehygiene
 
