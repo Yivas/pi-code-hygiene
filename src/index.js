@@ -1,8 +1,8 @@
 // pi-code-hygiene: after every successful edit or write, run codehygiene on the file.
 //
-// It hooks the public `tool_result` event. In "shadow" mode (the default) it only records
-// timings and counts and never touches the tool result. In "on" mode it waits for the analysis
-// and appends a short, non-imperative note to the result. "fix" is the assertive variant (see
+// It hooks the public `tool_result` event. In "on" mode (the default) it waits for the analysis
+// and appends a short, non-imperative note to the result. In "shadow" mode it only records timings
+// and counts and never touches the tool result. "fix" is the assertive variant (see
 // fix.js): it reports only findings in the code the agent wrote in this run, with a recipe for each,
 // adds a short rule to the system prompt, and stops after two rounds per file. It never marks a
 // result as an error, never asks the agent to continue, and fails silently: a broken install
@@ -618,15 +618,14 @@ function baselineOf(file) {
   }
 }
 
-// Plain facts and no instruction to fix: codehygiene is a preview with known false positives.
+// Plain facts and no instruction to fix: the scorer is a heuristic with known false positives. One
+// prefix line and the findings, nothing after them: the note is appended as its own content block,
+// so no separator or closing line is needed, and anything longer turns into wallpaper on the
+// hundredth edit of the day.
 function formatNote(findings) {
   if (findings.length === 0) return "";
   const lines = findings.map((f) => `  line ${f.line}: ${f.kind} (${f.probability.toFixed(2)})`);
-  return [
-    "[code-hygiene] Heuristic readability notes for this file (codehygiene preview; false positives are expected):",
-    ...lines,
-    "Optional. Working code does not need rewriting to silence these.",
-  ].join("\n");
+  return ["[code-hygiene] Heuristic readability observations (may be wrong, info only):", ...lines].join("\n");
 }
 
 // Runs at most `limit` tasks at once and refuses new waiters beyond `maxQueued`.

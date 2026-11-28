@@ -18,7 +18,7 @@ export const LEGACY_MODE_NAME = "mode";
 export const SCHEMA_VERSION = 1;
 export const MODES = ["shadow", "on", "fix", "off"];
 
-export const DEFAULTS = Object.freeze({ mode: "shadow", thresholdCents: 55, maxFindings: 2, rounds: 2 });
+export const DEFAULTS = Object.freeze({ mode: "on", thresholdCents: 55, maxFindings: 2, rounds: 2 });
 
 // The menu offers these values; these are also the ranges the file may hold.
 export const THRESHOLD_CENTS = Object.freeze([40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90]);

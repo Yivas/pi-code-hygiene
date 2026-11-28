@@ -8,7 +8,7 @@ A small Pi extension that runs [codehygiene](https://github.com/brianbell-x/code
 
 codehygiene scores geometry and structure instead of syntax. In the version this package pins it reports six kinds: deep nesting, dense or over-packed lines, cramped or ragged layout, duplicated blocks, repetitive parallel equality or branch ladders, and comments that echo the code beside them or leave commented-out code behind. Its author recommends running it from a hook in the agent harness rather than as a skill. This package is that hook. It does not replace `pi-lsp`, type checkers or your project's linter, and it does not check behavior or security.
 
-Status: version 0.3.1. It is checked on Windows with Node 26: its own test suite, and runs against a real codehygiene install. It targets the extension API of Pi 1.5.2. Other platforms are untested. codehygiene is an early preview and its author documents false positives, so the extension starts in a mode that only measures.
+Status: version 0.3.1. It is checked on Windows with Node 26: its own test suite, and runs against a real codehygiene install. It targets the extension API of Pi 1.5.2. Other platforms are untested. codehygiene is an early preview and its author documents false positives, so the note it produces says plainly that it may be wrong and is information only.
 
 ## Install
 
@@ -48,20 +48,19 @@ Requirements: Node.js 22.19 or later and Pi with the `tool_result` extension eve
 
 | Mode | What happens after a successful `edit` or `write` |
 |-|-|
-| `shadow` (default) | Analyzes the file in the background and appends one line to `state/shadow.jsonl`. The tool result is not changed and nothing waits. |
-| `on` | Waits for the analysis (up to 3 s) and appends a short note with up to two findings of probability 0.55 or more. |
+| `shadow` | Analyzes the file in the background and appends one line to `state/shadow.jsonl`. The tool result is not changed and nothing waits. |
+| `on` (default) | Waits for the analysis (up to 3 s) and appends a short note with up to two findings of probability 0.55 or more. |
 | `fix` | Like `on`, but assertive and narrower: see [Fix mode](#fix-mode). |
 | `off` | Does nothing. |
 
 Choose the mode in `config.json` (`%LOCALAPPDATA%\pi-hygiene\config.json`), with `/hygiene`, or with the `PI_CODE_HYGIENE_MODE` environment variable. The plain `mode` file of earlier versions is still read; nothing writes it any more.
 
-Each key is resolved on its own, in this order: the environment variable for the mode, then `config.json`, then the old `mode` file, then the default. `config.json` is read on every edit, so a change takes effect at once; when nothing holds a mode name the mode is `shadow`. A file that says something else is a typo, and a typo must not turn an intended `off` into a running analyser: when no source is valid and a file was there saying something else, the mode is `off`, while an unusable environment variable leaves the file or the default in charge, as before. Surrounding space and capital letters are ignored, and an empty value counts as unset. A value this version does not know never starts the mode it names and never overrides the other setting: if the environment variable is wrong, the file applies, and if the file is wrong, the mode is `off` unless the environment variable is valid. A value that was set but not understood is written once per session to the log as `bad_mode`, so a silent stop leaves a trace; it is recorded as "unprintable" unless it is a short printable string, and when both settings are wrong it is the environment one that is named. `fix` needs 0.2.0 or later: an older version ignores it and falls back to the mode file, or to `shadow` when there is none. In `on` mode a note looks like this:
+Each key is resolved on its own, in this order: the environment variable for the mode, then `config.json`, then the old `mode` file, then the default. `config.json` is read on every edit, so a change takes effect at once; when nothing holds a mode name the mode is `on`. A file that says something else is a typo, and a typo must not turn an intended `off` into a running analyser: when no source is valid and a file was there saying something else, the mode is `off`, while an unusable environment variable leaves the file or the default in charge, as before. Surrounding space and capital letters are ignored, and an empty value counts as unset. A value this version does not know never starts the mode it names and never overrides the other setting: if the environment variable is wrong, the file applies, and if the file is wrong, the mode is `off` unless the environment variable is valid. A value that was set but not understood is written once per session to the log as `bad_mode`, so a silent stop leaves a trace; it is recorded as "unprintable" unless it is a short printable string, and when both settings are wrong it is the environment one that is named. `fix` needs 0.2.0 or later: an older version ignores it and falls back to the mode file, or to `shadow`, its own default, when there is none. In `on` mode a note looks like this:
 
 ```text
-[code-hygiene] Heuristic readability notes for this file (codehygiene preview; false positives are expected):
+[code-hygiene] Heuristic readability observations (may be wrong, info only):
   line 9: deep_nesting (0.92)
   line 5: dense_line (0.89)
-Optional. Working code does not need rewriting to silence these.
 ```
 
 The note is information. The extension never marks an edit as failed, never asks the agent to continue, and does not show the same note twice in a row for a file. Any failure (missing or changed analyser files, a deadline missed, the scorer throwing) is recorded and otherwise ignored.
@@ -88,7 +87,7 @@ Commands are dispatched by Pi in interactive and RPC modes. In `-p` and `--mode 
 | Key | Default | What it changes |
 |-|-|-|
 | `version` | `1` | Schema of this file, not of the package |
-| `mode` | `shadow` | What happens after each analysis |
+| `mode` | `on` | What happens after each analysis |
 | `threshold` | `0.55` | Threshold passed to codehygiene, from 0.40 to 0.90 in steps of 0.05 |
 | `maxFindings` | `2` | Findings per note, in both `on` and `fix`, from 1 to 3 |
 | `rounds` | `2` | Rounds per file in `fix` mode, from 1 to 4; `1` is one note and then silence |

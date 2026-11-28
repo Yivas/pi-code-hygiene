@@ -84,7 +84,7 @@ test("the status line says what runs, from where and whether the disk disagrees"
   await command.handler("status", ui([], { notes }));
   const text = notes[0].text;
   assert.match(text, /pi-code-hygiene 0\.3\.0/);
-  assert.match(text, /mode shadow/);
+  assert.match(text, /mode on/);
   assert.match(text, /STALE: disk has 0\.2\.1/);
   assert.match(text, /Restart Pi/);
 });
@@ -377,8 +377,8 @@ test("the terminal menu draws its own header and rows, with no row to close it",
   const { ctx, renders } = tuiUi();
   await createCommand(deps).handler("", ctx);
   const lines = renders[0];
-  assert.match(lines[0], /pi-code-hygiene 0\.3\.0 \| mode shadow/);
-  assert.ok(lines.some((line) => line.includes("Mode: shadow")));
+  assert.match(lines[0], /pi-code-hygiene 0\.3\.0 \| mode on/);
+  assert.ok(lines.some((line) => line.includes("Mode: on")));
   assert.ok(lines.some((line) => line.includes("esc closes")));
   assert.ok(!lines.some((line) => line.includes("Close")), "no row for closing");
   assert.equal(lines.filter((line) => line.startsWith("> ")).length, 1);
@@ -450,7 +450,7 @@ test("a narrow terminal collapses the second column into one line", () => {
 });
 
 test("a status line wider than the terminal is wrapped, not left to the host", () => {
-  const header = "pi-code-hygiene 0.3.0 | mode shadow (default) | threshold 0.55 | findings 2";
+  const header = "pi-code-hygiene 0.3.0 | mode on (default) | threshold 0.55 | findings 2";
   const wrapped = wrapLines(header, 40).split("\n");
   assert.ok(wrapped.length > 1);
   for (const line of wrapped) assert.ok(line.length <= 40, line);

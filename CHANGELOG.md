@@ -6,6 +6,15 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Changed
 
+- **The default mode is now `on` instead of `shadow`, so an installation that never picked a mode starts showing a note after each edit.** The analysis was already running, but only the log saw it. Nothing changes for anyone who set a mode in `config.json`, in the old `mode` file or with `PI_CODE_HYGIENE_MODE`, and writing `"mode": "shadow"` restores the old behaviour of measuring only. A value this version does not understand in a file still leaves the mode at `off` instead of starting analyses, and an unusable environment variable still leaves the file, or the default, in charge.
+- The note is shorter: one line saying the observations are heuristic and may be wrong, then the findings. The closing line that called them optional is gone, because the first line already says what they are and the note is appended as its own block, so nothing has to mark where it ends. It reads like this:
+
+  ```text
+  [code-hygiene] Heuristic readability observations (may be wrong, info only):
+    line 9: deep_nesting (0.92)
+    line 5: dense_line (0.89)
+  ```
+
 - The analysis runs in a worker thread against the JavaScript scorer upstream ships, instead of starting `python -I -B <codehygiene> <file> --json --no-update-check --threshold <value>`. It imports `engine.js` from the same install folder, unpacks `weights.npz` once per worker and answers each analysis from it. There is no interpreter, no numpy and no venv: an install is a checkout at the pinned commit plus a manifest. On this package's own source and test files the round trip measures 25 ms to 235 ms including the first one, a synthetic file at the 200 KB cap takes about 2 s, and the JavaScript scorer matches the command line it replaces on the 17 source and test files: same kinds, same counts, and the same scores once rounded to four decimals, with no raw probability further apart than 5e-5.
 - **An existing installation has to rebuild `manifest.sha256` before anything is analysed again**: the new check requires `codehygiene/engine.js` and `codehygiene/weights.npz`, and an older manifest is reported as `manifest_invalid`, so every edit is skipped until it is regenerated with the two lines the README prints. The extension, the README and `/hygiene` say which file is missing.
 - The manifest pins two files, `codehygiene/engine.js` and `codehygiene/weights.npz`, instead of five, and the extension names the half that is missing: `engine_missing`, `weights_missing`, `manifest_missing`, `manifest_invalid` or `pin_mismatch`. The `Installation` screen in `/hygiene` lists the folder, the engine and the weights and says what a missing piece means, and its check runs a real analysis through the same analyzer the edits use, reporting the score and how many findings it got.

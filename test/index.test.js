@@ -52,8 +52,8 @@ test("on mode appends a short note, never an error, and does not repeat an ident
     "  line 9: swallowed_error (0.95)",
     "  line 7: deep_nesting (0.80)",
   ]);
-  // Header, two findings and the closing line: a third finding would make five lines.
-  assert.equal(lines.length, 4);
+  // One prefix line and two findings: a third finding would make four lines.
+  assert.equal(lines.length, 3);
   assert.equal(env.records().at(-1).shown, 2);
   assert.ok(!patch.content[1].text.includes("future version"));
   assert.equal(env.records().at(-1).kinds.other, 1);
@@ -100,7 +100,8 @@ test("the mode file is read on every edit and a typo means off", async (t) => {
   assert.equal(env.analyzer.calls.length, 1);
   rmSync(modeFile);
   env.fire("edit", file);
-  await until(() => env.records().some((r) => r.mode === "shadow"), "a shadow record");
+  // With no source at all the mode falls back to the default, which is `on`.
+  await until(() => env.records().some((r) => r.mode === "on"), "a record from the default mode");
 });
 
 test("a mode written with space or capitals still works", async (t) => {
@@ -150,7 +151,7 @@ test("an unknown mode value is never used and is recorded once, whatever it fell
   await env.fire("edit", file);
   await until(warnings, "the warning");
   assert.equal(warnings()[0].value, "loud");
-  await until(() => env.records().some((r) => r.mode === "shadow"), "a shadow analysis");
+  await until(() => env.records().some((r) => r.mode === "on"), "an analysis from the default mode");
   assert.equal(env.analyzer.calls.length, 1);
 
   // A second unknown value in the same session is not reported again.
@@ -170,7 +171,7 @@ test("a value that cannot be printed safely is recorded as unprintable, and an e
   await env.fire("edit", env.write("a.py"));
   await until(warnings, "the warning");
   assert.equal(warnings()[0].value, "unprintable");
-  await until(() => env.records().some((r) => r.mode === "shadow"), "a shadow analysis");
+  await until(() => env.records().some((r) => r.mode === "on"), "an analysis from the default mode");
   assert.ok(!env.logText().includes("xxxx"));
 });
 
