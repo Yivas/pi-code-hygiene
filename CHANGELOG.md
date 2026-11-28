@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-28
+
 ### Changed
 
 - **The default mode is now `on` instead of `shadow`, so an installation that never picked a mode starts showing a note after each edit.** The analysis was already running, but only the log saw it. Nothing changes for anyone who set a mode in `config.json`, in the old `mode` file or with `PI_CODE_HYGIENE_MODE`, and writing `"mode": "shadow"` restores the old behaviour of measuring only. A value this version does not understand in a file still leaves the mode at `off` instead of starting analyses, and an unusable environment variable still leaves the file, or the default, in charge.
@@ -15,7 +17,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
     line 5: dense_line (0.89)
   ```
 
-- The analysis runs in a worker thread against the JavaScript scorer upstream ships, instead of starting `python -I -B <codehygiene> <file> --json --no-update-check --threshold <value>`. It imports `engine.js` from the same install folder, unpacks `weights.npz` once per worker and answers each analysis from it. There is no interpreter, no numpy and no venv: an install is a checkout at the pinned commit plus a manifest. On this package's own source and test files the round trip measures 25 ms to 235 ms including the first one, a synthetic file at the 200 KB cap takes about 2 s, and the JavaScript scorer matches the command line it replaces on the 17 source and test files: same kinds, same counts, and the same scores once rounded to four decimals, with no raw probability further apart than 5e-5.
+- The analysis runs in a worker thread against the JavaScript scorer upstream ships, instead of starting `python -I -B <codehygiene> <file> --json --no-update-check --threshold <value>`. It imports `engine.js` from the same install folder, unpacks `weights.npz` once per worker and answers each analysis from it. There is no interpreter, no numpy and no venv: an install is a checkout at the pinned commit plus a manifest. The round trip measures 25 ms to 235 ms including the first one, and a synthetic file at the 200 KB cap takes about 2 s. `npm run parity` compares the JavaScript scorer with the Python command line of the same upstream checkout, finding by finding, and the worst gap it has found in a probability is 4.4e-5. That gap is the reference's own rounding to four decimals, which also sets the limit of what the script can detect.
 - **An existing installation has to rebuild `manifest.sha256` before anything is analysed again**: the new check requires `codehygiene/engine.js` and `codehygiene/weights.npz`, and an older manifest is reported as `manifest_invalid`, so every edit is skipped until it is regenerated with the two lines the README prints. The extension, the README and `/hygiene` say which file is missing.
 - The manifest pins two files, `codehygiene/engine.js` and `codehygiene/weights.npz`, instead of five, and the extension names the half that is missing: `engine_missing`, `weights_missing`, `manifest_missing`, `manifest_invalid` or `pin_mismatch`. The `Installation` screen in `/hygiene` lists the folder, the engine and the weights and says what a missing piece means, and its check runs a real analysis through the same analyzer the edits use, reporting the score and how many findings it got.
 - Every analysis record and every `session` record carries `engine`, `js` for the worker thread, so a log that spans this change can still tell which implementation produced a result.
@@ -29,7 +31,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Removed
 
-- `PI_CODE_HYGIENE_PYTHON`, the `venv` the package used to expect, and the `pi.exec` call, along with the reason they existed. Nothing about a mode changes: `shadow`, `on`, `fix` and `off` behave as they did, and the settings in `config.json` are the same keys with the same ranges.
+- `PI_CODE_HYGIENE_PYTHON` for the extension, the `venv` the package used to expect, and the `pi.exec` call, along with the reason they existed. Nothing about a mode changes: `shadow`, `on`, `fix` and `off` behave as they did, and the settings in `config.json` are the same keys with the same ranges.
 
 ### Fixed
 
@@ -86,6 +88,7 @@ First release.
 - A log of counts, timings and a salted hash of each path, with no code, paths or finding text.
 - Limits: two analyses at once and eight waiting, 3 s per file including the wait, 200 KB per file.
 
+[0.4.0]: https://github.com/Yivas/pi-code-hygiene/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Yivas/pi-code-hygiene/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Yivas/pi-code-hygiene/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Yivas/pi-code-hygiene/compare/v0.2.0...v0.2.1

@@ -8,7 +8,7 @@ A small Pi extension that runs [codehygiene](https://github.com/brianbell-x/code
 
 codehygiene scores geometry and structure instead of syntax. In the version this package pins it reports six kinds: deep nesting, dense or over-packed lines, cramped or ragged layout, duplicated blocks, repetitive parallel equality or branch ladders, and comments that echo the code beside them or leave commented-out code behind. Its author recommends running it from a hook in the agent harness rather than as a skill. This package is that hook. It does not replace `pi-lsp`, type checkers or your project's linter, and it does not check behavior or security.
 
-Status: version 0.3.1. It is checked on Windows with Node 26: its own test suite, and runs against a real codehygiene install. It targets the extension API of Pi 1.5.2. Other platforms are untested. codehygiene is an early preview and its author documents false positives, so the note it produces says plainly that it may be wrong and is information only.
+Status: version 0.4.0. It is checked on Windows with Node 26: its own test suite, and runs against a real codehygiene install. It targets the extension API of Pi 1.5.2. Other platforms are untested. codehygiene is an early preview and its author documents false positives, so the note it produces says plainly that it may be wrong and is information only.
 
 ## Install
 
@@ -35,7 +35,7 @@ Check that the two lines start with these hashes: `0f9c49595f6e226b07cc086cb4156
 Then install the extension and reload Pi:
 
 ```powershell
-pi install npm:pi-code-hygiene@0.3.1
+pi install npm:pi-code-hygiene@0.4.0
 ```
 
 To check a working tree without installing it, `pi -ne -e <clone>/src/index.js` loads that file and nothing else; `/hygiene status` there shows the version it actually loaded.
@@ -140,7 +140,7 @@ The field names are in `src/index.js`, where the record is written. What the not
 - It analyzes files with the extensions codehygiene documents (`.py .ts .tsx .js .jsx .mjs .cjs .rs .go .c .h .cc .cpp .cxx .hpp .zig .java .cs .lua`), up to 200 KB, outside `node_modules`, `.git`, `.venv`, `venv`, `dist`, `build`, `target` and `__pycache__`.
 - At most two analyses are accepted at once and at most eight wait; the rest are skipped. They run one after another inside a single worker thread, because the scorer is synchronous. The 3 s limit counts the wait for a turn as well as the wait for a free slot, so an edit is never held longer than that. A newer edit of the same file replaces the pending analysis. A file that changes while it is being analyzed produces no note.
 - Each analysis runs in a worker thread that loads the scorer and unpacks the model once, then answers every analysis after it. Nothing is started as a process. On this package's own source and test files the round trip measures 25 ms to 235 ms, the first one included, which pays for the worker and the model. A synthetic file at the 200 KB cap takes about 2 s, so the 3 s limit is closer on large files, and in `on` mode that time is added to the edit. The figures come from one machine (Windows, Node 26) and one install: read them as a shape, not as a promise.
-- The JavaScript scorer and the Python command line it replaces agree on this package's own 17 source and test files at threshold 0.55: same kinds, same counts, and the same scores once rounded to four decimals. The widest gap in a raw probability was 5e-5, which is the difference between single and double precision rather than a different judgement. The script that compares them is not part of this package.
+- The JavaScript scorer and the Python command line of the same upstream checkout agree on this package's own 17 source and test files and on a set of deliberate cases, finding by finding. `npm run parity` runs that comparison and reports every difference; it is a development script, not part of the installed package, because it needs the analyser's Python side. The widest gap it has found in a probability is 4.4e-5, which is the reference's rounding to four decimals and also the limit of what it can see.
 - Everything is local. The extension makes no network requests, and the upstream update check is never run. The log holds counts, timings, versions, the engine that produced them and a salted hash of the path: no code, no paths and no text from the findings. Once per session it may also hold a rejected value, at most 16 printable characters of the configuration, or the word `unprintable`. The log is rotated to `shadow.jsonl.1` when it passes 1 MiB, and truncated instead of renamed when another process holds it open.
 - `config.json` holds only the settings above. If it cannot be parsed it is copied to `config.json.bad` before a new one is written, so a file edited by hand is recoverable but stays in the install folder.
 - codehygiene scores the whole file, not the lines you changed, so older problems can show up after a small edit in `shadow` and `on`. `fix` filters them out.
