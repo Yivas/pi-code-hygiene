@@ -14,7 +14,7 @@ import { pathToFileURL } from "node:url";
 // the install folder has no package.json. A worker forwards its warnings to the process that
 // started it, where that line lands on the host's own screen, so the warning is dropped while the
 // engine loads and every other warning is passed through untouched.
-function filterModuleTypeWarning() {
+export function filterModuleTypeWarning() {
   const emit = process.emitWarning;
   process.emitWarning = (warning, ...rest) => {
     const code = typeof warning === "object" ? warning?.code : rest.find((item) => typeof item === "object")?.code;
@@ -53,7 +53,8 @@ function load() {
   return model;
 }
 
-parentPort.on("message", async ({ id, text, threshold }) => {
+// Imported as a module by a test, `parentPort` is null and only the helpers are used.
+parentPort?.on("message", async ({ id, text, threshold }) => {
   try {
     const { engine, weights } = await load();
     const result = engine.scoreCode(text, weights, threshold);

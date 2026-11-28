@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createAnalyzer } from "../src/analyze.js";
+import { filterModuleTypeWarning } from "../src/analyze-worker.js";
 
 // A scorer with the shape of the one upstream ships, so the worker, the messages, the deadlines and
 // the restarts can be tested without the real model or a real install. Markers in the text ask for
@@ -102,6 +103,26 @@ test("an aborted signal rejects as aborted, and a later analysis is unaffected",
   // The controller of a session that ended does not reach the next analysis.
   const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
   assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("the warning filter drops the module-type one and passes every other warning", () => {
+  const seen = [];
+  const original = process.emitWarning;
+  process.emitWarning = (warning, ...rest) => seen.push([warning, ...rest]);
+  try {
+    const restore = filterModuleTypeWarning();
+    process.emitWarning("reparsing", { code: "MODULE_TYPELESS_PACKAGE_JSON" });
+    process.emitWarning("engine says something", { code: "CUSTOM_ENGINE_WARNING" });
+    restore();
+    process.emitWarning("after restore", { code: "MODULE_TYPELESS_PACKAGE_JSON" });
+  } finally {
+    process.emitWarning = original;
+  }
+  // Only the custom one during the filter, and the filter is gone after restoring it.
+  assert.deepEqual(
+    seen.map(([, options]) => options?.code),
+    ["CUSTOM_ENGINE_WARNING", "MODULE_TYPELESS_PACKAGE_JSON"],
+  );
 });
 
 test("a job queued behind one that ran out of time is told the worker restarted", async (t) => {
