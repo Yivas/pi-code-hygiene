@@ -11,10 +11,12 @@
 // A job that misses its deadline, a worker that throws and a signal that aborts all end the worker
 // that held the job. After a missed deadline the worker is busy rather than idle, and its answer
 // would arrive for a note nobody is waiting for any more. Each rejection carries `reason` (timeout,
-// worker_error, worker_restart or aborted) and the next call starts a new worker. `worker_restart`
-// is for the analyses that waited inside a worker behind one that ran out of time: they never
-// started, so they are not a failure of the scorer. The message of the error is for a developer and
-// is never logged: it can carry a path from the install folder.
+// worker_error, worker_restart, pack_restart or aborted) and the next call starts a new worker.
+// `worker_restart` is for the analyses that waited inside a worker behind one that ran out of time:
+// they never started, so they are not a failure of the scorer. `pack_restart` is for jobs that
+// waited inside a worker ended because a pack missed its own budget, so they never started either.
+// The message of the error is for a developer and is never logged: it can carry a path from the
+// install folder.
 //
 // When the caller asks for the behavioral pack, the worker answers in two messages: the main model
 // first, the pack after it. The job is resolved once both are in, or as soon as the pack misses its

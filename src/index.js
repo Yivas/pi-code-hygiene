@@ -615,12 +615,13 @@ function snapshotOf(file, maxBytes = MAX_FILE_BYTES, withText = false) {
   }
 }
 
-// Why the behavioral pack runs or does not, from what the configuration asks for and what is left
-// of the analysis budget. The answer is what the record names: `run` means the analyzer was asked
-// for it, and then the record holds what the analyzer reported instead.
-export function packState(wanted, pinned, bytes, remainingMs) {
+// Why the behavioral pack runs or does not, from what the configuration asks for, the reason it
+// cannot run (second argument, if any) and what is left of the analysis budget. The answer is what
+// the record names: `run` means the analyzer was asked for it, and then the record holds what the
+// analyzer reported instead.
+export function packState(wanted, problem, bytes, remainingMs) {
   if (wanted !== "behavioral") return "off";
-  if (pinned) return "unpinned";
+  if (problem) return "unpinned";
   if (bytes > PACK_MAX_BYTES) return "too_large";
   if (remainingMs < PACK_MIN_REMAINING_MS) return "budget";
   return "run";
