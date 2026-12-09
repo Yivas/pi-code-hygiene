@@ -349,6 +349,32 @@ test("the six kinds 0.7.0 emits reach the log by name, and an unknown one does n
   assert.equal(record.squiggles, emitted.length + 1);
 });
 
+test("the five extensions 0.8.0 adds are analyzed like the others", async (t) => {
+  const env = setup(t);
+  const added = [".mts", ".cts", ".hh", ".hxx", ".bash"];
+  for (const extension of added) env.fire("write", env.write(`module${extension}`, "x = 1\n"));
+  const records = await until(() => {
+    const done = env.records().filter((r) => r.outcome === "ok");
+    return done.length >= added.length ? done : [];
+  }, "the five analyses");
+  // One analysis per file, each one naming the extension it came from.
+  assert.equal(env.analyzer.calls.length, added.length);
+  const seen = records.map((r) => r.ext).sort();
+  assert.deepEqual(seen, added.slice().sort());
+});
+
+test("the three kinds the behavioral pack emits reach the log by name, and an unknown one does not", async (t) => {
+  const env = setup(t, { mode: "shadow" });
+  const emitted = ["mutable_scope_entanglement", "non_monotonic_loop_and_cursor_mutation", "phase_interleaved_monolith"];
+  env.analyzer.impl = async () =>
+    analysis([...emitted.map((kind, index) => ({ line: index + 1, kind, probability: 0.9 })), { line: 9, kind: "future_pack_head", probability: 0.9 }]);
+  await env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((item) => item.outcome === "ok"), "the analysis record");
+  for (const kind of emitted) assert.equal(record.kinds[kind], 1, kind);
+  assert.equal(record.kinds.other, 1);
+  assert.equal(record.squiggles, emitted.length + 1);
+});
+
 test("every record names the version that wrote it", async (t) => {
   const env = setup(t);
   await env.fire("edit", env.write("a.py"));

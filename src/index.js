@@ -35,20 +35,23 @@ import { DEFAULTS, formatThreshold, readConfig, resolveHome, writeConfig } from 
 import { createFixTurn, FIX_GUIDELINE } from "./fix.js";
 import { fingerprint, splitLines } from "./lines.js";
 
-// Extensions the codehygiene README documents. Its source accepts a few more.
+// Extensions the codehygiene README documents. Its source accepts a few more. 0.8.0 added .mts,
+// .cts, .hh, .hxx and .bash to the list.
 const EXTENSIONS = new Set([
-  ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go", ".c", ".h",
-  ".cc", ".cpp", ".cxx", ".hpp", ".zig", ".java", ".cs", ".lua",
+  ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".rs", ".go", ".c", ".h",
+  ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".zig", ".java", ".cs", ".lua", ".bash",
 ]);
 const IGNORED_DIRECTORIES = new Set(["node_modules", ".git", ".venv", "venv", "dist", "build", "target", "__pycache__"]);
-// The squiggle kinds codehygiene can emit, from 0.5.1 to 0.7.0; anything else is reported as
+// The squiggle kinds codehygiene can emit, from 0.5.1 to 0.8.0; anything else is reported as
 // "other" so a version this package does not know cannot put free text into the log or the note.
 // 0.7.0 dropped poor_naming, noisy_comment, swallowed_error and special_casing, and added
-// repetitive_structure and comment_echo.
+// repetitive_structure and comment_echo. 0.8.0 adds three kinds that only its behavioral pack
+// emits, named after the pack's heads.
 const KINDS = new Set([
   "deep_nesting", "poor_naming", "noisy_comment", "swallowed_error",
   "dense_line", "special_casing", "duplicate_block", "cramped_layout",
   "repetitive_structure", "comment_echo",
+  "mutable_scope_entanglement", "non_monotonic_loop_and_cursor_mutation", "phase_interleaved_monolith",
 ]);
 
 const MAX_FILE_BYTES = 200 * 1024;
