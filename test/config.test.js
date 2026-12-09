@@ -157,12 +157,50 @@ test("the cache follows the file and the environment", (t) => {
   assert.equal(readConfig(home, {}).values.mode, "fix");
 });
 
+test("the pack defaults to behavioral, accepts off and turns off on a value it does not understand", (t) => {
+  const home = folder(t);
+  const fresh = readConfig(home, {});
+  assert.equal(fresh.values.pack, "behavioral");
+  assert.equal(fresh.sources.pack, "default");
+  assert.deepEqual(fresh.rejected, []);
+
+  put(home, { pack: "off" });
+  const off = readConfig(home, {});
+  assert.equal(off.values.pack, "off");
+  assert.equal(off.sources.pack, "config");
+  assert.deepEqual(off.rejected, []);
+
+  put(home, { pack: "behavioural" });
+  const misspelt = readConfig(home, {});
+  assert.equal(misspelt.values.pack, "off");
+  assert.equal(misspelt.sources.pack, "rejected");
+  assert.deepEqual(misspelt.rejected, [{ key: "pack", value: "behavioural" }]);
+
+  // A value that is not text was written and is wrong, like any other key.
+  put(home, { pack: 3 });
+  assert.equal(readConfig(home, {}).values.pack, "off");
+  assert.deepEqual(readConfig(home, {}).rejected, [{ key: "pack", value: "3" }]);
+});
+
+test("saving the pack writes the value and leaves the other keys alone", async (t) => {
+  const home = folder(t);
+  put(home, { mode: "shadow" });
+  assert.deepEqual(await writeConfig(home, { pack: "off" }), { ok: true });
+  const written = JSON.parse(readFileSync(join(home, CONFIG_NAME), "utf8"));
+  assert.equal(written.pack, "off");
+  assert.equal(written.mode, "shadow");
+  assert.equal(written.version, 1);
+  assert.equal(readConfig(home, {}).values.pack, "off");
+});
+
 test("validatePatch accepts what the menu offers and rejects the rest", () => {
   assert.deepEqual(validatePatch({ mode: " Fix ", thresholdCents: "0.6", maxFindings: "2" }).clean, {
     mode: "fix",
     thresholdCents: 60,
     maxFindings: 2,
   });
+  assert.deepEqual(validatePatch({ pack: " Behavioral " }).clean, { pack: "behavioral" });
+  assert.deepEqual(validatePatch({ pack: "loud" }).rejected, [{ key: "pack", value: "loud" }]);
   assert.deepEqual(validatePatch({ threshold: 0.47 }).rejected, [{ key: "threshold", value: "0.47" }]);
   assert.deepEqual(validatePatch({ rounds: 5 }).rejected, [{ key: "rounds", value: "5" }]);
   assert.deepEqual(validatePatch({ mode: "loud" }).rejected, [{ key: "mode", value: "loud" }]);

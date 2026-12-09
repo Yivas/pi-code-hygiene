@@ -17,8 +17,10 @@ export const CONFIG_BAD_NAME = "config.json.bad";
 export const LEGACY_MODE_NAME = "mode";
 export const SCHEMA_VERSION = 1;
 export const MODES = ["shadow", "on", "fix", "off"];
+// The behavioral pack of codehygiene 0.8.0: on by default, and `off` is the only other value.
+export const PACKS = ["behavioral", "off"];
 
-export const DEFAULTS = Object.freeze({ mode: "on", thresholdCents: 55, maxFindings: 2, rounds: 2 });
+export const DEFAULTS = Object.freeze({ mode: "on", thresholdCents: 55, maxFindings: 2, rounds: 2, pack: "behavioral" });
 
 // The menu offers these values; these are also the ranges the file may hold.
 export const THRESHOLD_CENTS = Object.freeze([40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90]);
@@ -42,6 +44,10 @@ export function resolveHome(env = process.env) {
 }
 
 export function normalizeMode(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+export function normalizePack(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
@@ -139,6 +145,16 @@ function resolveSnapshot(file, home, env) {
     if (candidate !== undefined && parsed === undefined) {
       rejected.push({ key: key === "thresholdCents" ? "threshold" : key, value: readable(candidate) });
     }
+  }
+
+  // The pack has no environment source: a value that is present and not understood turns it off,
+  // so a misspelt value cannot leave a second model running that nobody asked for.
+  const packCandidate = raw?.pack;
+  const pack = PACKS.includes(normalizePack(packCandidate)) ? normalizePack(packCandidate) : undefined;
+  values.pack = pack ?? (packCandidate === undefined ? DEFAULTS.pack : "off");
+  sources.pack = pack !== undefined ? "config" : packCandidate === undefined ? "default" : "rejected";
+  if (packCandidate !== undefined && pack === undefined) {
+    rejected.push({ key: "pack", value: readable(packCandidate) });
   }
 
   const schema = raw?.version;
@@ -252,6 +268,7 @@ export async function writeConfig(home, patch, { delay = wait } = {}) {
   if (patch.thresholdCents !== undefined) next.threshold = patch.thresholdCents / 100;
   if (patch.maxFindings !== undefined) next.maxFindings = patch.maxFindings;
   if (patch.rounds !== undefined) next.rounds = patch.rounds;
+  if (patch.pack !== undefined) next.pack = patch.pack;
 
   // A name per process: two sessions saving at once must not overwrite each other's temporary.
   const tmp = `${file}.${process.pid}.tmp`;
@@ -307,7 +324,8 @@ export function validatePatch(patch) {
     if (name === "mode") parsed = normalizeMode(value);
     else if (name === "thresholdCents") parsed = inRange(name, thresholdToCents(value));
     else if (name === "maxFindings" || name === "rounds") parsed = inRange(name, parseNumber(name, value));
-    if (parsed === undefined || (name === "mode" && !MODES.includes(parsed))) {
+    else if (name === "pack") parsed = normalizePack(value);
+    if (parsed === undefined || (name === "mode" && !MODES.includes(parsed)) || (name === "pack" && !PACKS.includes(parsed))) {
       // Report the key as the caller typed it: `threshold` reads better than `thresholdCents`.
       rejected.push({ key, value: readable(value) });
       continue;

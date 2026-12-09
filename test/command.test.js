@@ -21,7 +21,7 @@ function fakeDeps(overrides = {}) {
     }),
     configuration: () => ({
       values: { ...DEFAULTS },
-      sources: { mode: "default", thresholdCents: "default", maxFindings: "default", rounds: "default" },
+      sources: { mode: "default", thresholdCents: "default", maxFindings: "default", rounds: "default", pack: "default" },
       rejected: [],
       problems: [],
       schema: 1,
@@ -143,7 +143,7 @@ test("with the environment in charge, saving the mode says it will not apply", a
   const { deps, writes } = fakeDeps({
     configuration: () => ({
       values: { ...DEFAULTS, mode: "on" },
-      sources: { mode: "env", thresholdCents: "default", maxFindings: "default", rounds: "default" },
+      sources: { mode: "env", thresholdCents: "default", maxFindings: "default", rounds: "default", pack: "default" },
       rejected: [],
       problems: [],
       schema: 1,
@@ -166,6 +166,50 @@ test("with the environment in charge, saving the mode says it will not apply", a
   assert.deepEqual(writes, [{ mode: "fix" }]);
   assert.equal(notes[0].level, "warning");
   assert.match(notes[0].text, /no effect while PI_CODE_HYGIENE_MODE is set/);
+});
+
+test("the status says which pack runs, and why when it is off", async () => {
+  const notes = [];
+  const { deps } = fakeDeps();
+  const command = createCommand(deps);
+  await command.handler("status", ui([], { notes }));
+  assert.match(notes[0].text, /pack behavioral \(default\)/);
+
+  const off = fakeDeps({
+    configuration: () => ({
+      values: { ...DEFAULTS, pack: "off" },
+      sources: { mode: "default", thresholdCents: "default", maxFindings: "default", rounds: "default", pack: "rejected" },
+      rejected: [{ key: "pack", value: "behavioural" }],
+      problems: [],
+      schema: 1,
+      schemaKnown: true,
+      rawMode: null,
+      legacy: undefined,
+      configMode: undefined,
+      exists: true,
+    }),
+  });
+  const rejected = [];
+  await createCommand(off.deps).handler("status", ui([], { notes: rejected }));
+  assert.match(rejected[0].text, /pack off \(rejected\)/);
+  assert.match(rejected[0].text, /pack is off: config\.json holds a value this build does not understand/);
+});
+
+test("set understands the pack and refuses what the menu does not offer", async () => {
+  const notes = [];
+  const { deps, writes } = fakeDeps();
+  const command = createCommand(deps);
+  await command.handler("set pack off", ui([], { notes }));
+  await command.handler("set pack loud", ui([], { notes }));
+  assert.deepEqual(writes, [{ pack: "off" }]);
+  assert.match(notes[1].text, /rejected pack: loud/);
+});
+
+test("the pack submenu saves the value that was picked", async () => {
+  const { deps, writes } = fakeDeps();
+  const command = createCommand(deps);
+  await command.handler("", ui(["Behavioral pack:", "off", "Back", "Close"]));
+  assert.deepEqual(writes, [{ pack: "off" }]);
 });
 
 test("the menu writes what was chosen and exits when asked", async () => {
@@ -395,11 +439,11 @@ test("moving down and confirming opens that entry", async () => {
   const notes = [];
   const { deps } = fakeDeps();
   const { ctx, renders } = tuiUi({
-    keys: [["tui.select.down", "tui.select.down", "tui.select.confirm"], ["tui.select.cancel"]],
+    keys: [["tui.select.down", "tui.select.down", "tui.select.down", "tui.select.confirm"], ["tui.select.cancel"]],
     notes,
   });
   await createCommand(deps).handler("", ctx);
-  // Down twice: mode, limits, status. The third entry is the status panel.
+  // Down three times: mode, limits, pack, status. The fourth entry is the status panel.
   assert.ok(notes.some((note) => /loaded at/.test(note.text)));
   assert.ok(renders.length >= 2);
 });

@@ -409,6 +409,34 @@ test("the session line is written even with the mode off", async (t) => {
   assert.equal(record.mode_raw, "off");
 });
 
+test("the session line names the pack and where it came from", async (t) => {
+  const env = setup(t, { mode: null });
+  env.sessionStart("startup");
+  const [record] = await until(() => env.records().filter((r) => r.outcome === "session"), "the session record");
+  assert.equal(record.pack, "behavioral");
+  assert.equal(record.pack_source, "default");
+
+  const off = setup(t, { mode: null, config: { version: 1, pack: "off" } });
+  off.sessionStart("startup");
+  const [offRecord] = await until(() => off.records().filter((r) => r.outcome === "session"), "the session record");
+  assert.equal(offRecord.pack, "off");
+  assert.equal(offRecord.pack_source, "config");
+});
+
+test("a pack value the build does not understand is recorded once and leaves the pack off", async (t) => {
+  const env = setup(t, { mode: null, config: { version: 1, pack: "behavioural" } });
+  env.sessionStart("startup");
+  const [record] = await until(() => env.records().filter((r) => r.outcome === "session"), "the session record");
+  assert.equal(record.pack, "off");
+  assert.equal(record.pack_source, "rejected");
+
+  env.fire("edit", env.write("a.py"));
+  await until(() => env.records().some((r) => r.outcome === "ok"), "an analysis");
+  const warnings = env.records().filter((r) => r.outcome === "bad_config" && r.setting === "pack");
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].value, "behavioural");
+});
+
 test("the threshold in config.json is the one the analyzer gets", async (t) => {
   const env = setup(t, { mode: null, config: { mode: "shadow", threshold: 0.4 } });
   env.fire("edit", env.write("a.py"));

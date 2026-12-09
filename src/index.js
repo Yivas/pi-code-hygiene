@@ -402,6 +402,8 @@ export default function codeHygiene(pi, extensionOptions = {}) {
       threshold: formatThreshold(snapshot.values.thresholdCents),
       max_findings: snapshot.values.maxFindings,
       rounds: snapshot.values.rounds,
+      pack: snapshot.values.pack,
+      pack_source: snapshot.sources.pack,
       schema: snapshot.schema,
       // An install that cannot run leaves every edit unanalysed and says nothing on screen, so the
       // one line per session is where it shows. "ok" is written too, so an absent field never has

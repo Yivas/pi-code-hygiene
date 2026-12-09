@@ -18,6 +18,7 @@ import {
   formatThreshold,
   MAX_FINDINGS,
   MODES,
+  PACKS,
   ROUNDS,
   THRESHOLD_CENTS,
   validatePatch,
@@ -52,6 +53,17 @@ const MODE_DESC = {
   on: "append a short note after an edit",
   fix: "ask for fixes in code just written",
   off: "do nothing at all",
+};
+
+const PACK_DESC = {
+  behavioral: "second model, at most one finding per note",
+  off: "the main model only",
+};
+
+// Why the pack is off, for the status line. `default` never turns it off, so it is not listed.
+const PACK_OFF_REASON = {
+  config: "set to off in config.json",
+  rejected: "config.json holds a value this build does not understand",
 };
 
 const HELP = {
@@ -95,7 +107,7 @@ function parseArgs(args) {
 
 function usage() {
   return [
-    "usage: /hygiene [status | mode <shadow|on|fix|off> | set <threshold|maxFindings|rounds> <value> | check | reset --yes]",
+    "usage: /hygiene [status | mode <shadow|on|fix|off> | set <threshold|maxFindings|rounds|pack> <value> | check | reset --yes]",
     "with no arguments it opens the menu",
   ].join("; ");
 }
@@ -219,6 +231,11 @@ function mainEntries(deps) {
       desc: `${formatThreshold(snapshot.values.thresholdCents)}, ${snapshot.values.maxFindings}/note, ${snapshot.values.rounds} rounds`,
     },
     {
+      key: "pack",
+      label: `Behavioral pack: ${snapshot.values.pack}`,
+      desc: PACK_DESC[snapshot.values.pack] ?? "",
+    },
+    {
       key: "status",
       label: "Status and diagnostics",
       desc: disk === deps.version ? "version, install, log" : `restart Pi, disk has ${disk}`,
@@ -269,6 +286,7 @@ async function openMenu(ctx, deps) {
 async function runMenuItem(key, ctx, deps) {
   if (key === "status") await say(ctx.ui, deps, detailText(deps), "info", "status");
   else if (key === "mode") await chooseMode(ctx, deps);
+  else if (key === "pack") await choosePack(ctx, deps);
   else if (key === "limits") await chooseLimits(ctx, deps);
   else if (key === "install") await showInstall(ctx.ui, deps);
   else if (key === "log") await say(ctx.ui, deps, logText(deps), "info", "log");
@@ -291,6 +309,23 @@ async function chooseMode(ctx, deps) {
   });
   if (result.cancelled || !result.key) return;
   await save(ctx.ui, deps, { mode: result.key });
+}
+
+async function choosePack(ctx, deps) {
+  const current = deps.configuration().values.pack;
+  const items = PACKS.map((pack) => ({
+    key: pack,
+    label: pack === current ? `${pack} *` : pack,
+    desc: PACK_DESC[pack],
+  }));
+  const result = await choose(ctx, deps, {
+    statusLines: ["Behavioral pack of codehygiene", "(*) marks the value in use"],
+    items,
+    selected: Math.max(0, PACKS.indexOf(current)),
+    back: true,
+  });
+  if (result.cancelled || !result.key) return;
+  await save(ctx.ui, deps, { pack: result.key });
 }
 
 async function chooseLimits(ctx, deps) {
@@ -424,7 +459,7 @@ async function resetToDefaults(ui, deps) {
     "confirm",
     "Reset to defaults?",
     `mode ${DEFAULTS.mode}, threshold ${formatThreshold(DEFAULTS.thresholdCents)}, ` +
-      `findings ${DEFAULTS.maxFindings}, rounds ${DEFAULTS.rounds}. Only config.json is written.`,
+      `findings ${DEFAULTS.maxFindings}, rounds ${DEFAULTS.rounds}, pack ${DEFAULTS.pack}. Only config.json is written.`,
   );
   if (!sure) return;
   await applyReset(ui, deps);
@@ -493,7 +528,7 @@ function statusText(deps) {
   const snapshot = deps.configuration();
   const disk = deps.diskVersion();
   const header = `pi-code-hygiene ${deps.version} | mode ${snapshot.values.mode} (${snapshot.sources.mode})`;
-  const limits = `threshold ${formatThreshold(snapshot.values.thresholdCents)} | findings ${snapshot.values.maxFindings} | rounds ${snapshot.values.rounds}`;
+  const limits = `threshold ${formatThreshold(snapshot.values.thresholdCents)} | findings ${snapshot.values.maxFindings} | rounds ${snapshot.values.rounds} | pack ${snapshot.values.pack} (${snapshot.sources.pack})`;
   const stale = disk !== deps.version ? `\nSTALE: disk has ${disk}, memory has ${deps.version}. Restart Pi to load it.` : "";
   return `${header}\n${limits}${stale}`;
 }
@@ -510,6 +545,9 @@ function detailText(deps) {
     `install: ${check.ok ? "ok" : check.reason}${check.ok ? "" : ` - ${HELP[check.reason] ?? "see the README"}`}`,
     `log: ${summary.size} bytes, ${summary.total} records in the tail, last ${summary.last ?? "none"}`,
   ];
+  if (snapshot.values.pack === "off") {
+    lines.push(`pack is off: ${PACK_OFF_REASON[snapshot.sources.pack] ?? "see the README"}`);
+  }
   if (snapshot.rawMode !== null && snapshot.rawMode !== snapshot.values.mode) {
     lines.push(`mode as written: ${snapshot.rawMode}`);
   }
