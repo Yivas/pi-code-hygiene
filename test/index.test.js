@@ -447,6 +447,40 @@ test("an install whose manifest does not pin the pack leaves it off and the anal
   assert.equal(record.kinds.deep_nesting, 1);
 });
 
+test("a pack file missing from the install leaves the main analysis on", async (t) => {
+  const env = setup(t, { mode: "shadow", pack: true });
+  rmSync(join(env.packageDir, "wsp.mjs"));
+  env.sessionStart("startup");
+  env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((r) => r.outcome === "ok"), "the analysis record");
+  assert.equal(record.outcome, "ok");
+  assert.equal(record.pack, "unpinned");
+  assert.equal(record.pack_squiggles, 0);
+  assert.equal(env.analyzer.calls.length, 1);
+  assert.equal(env.analyzer.calls[0].pack, false);
+  const session = env.records().find((r) => r.outcome === "session");
+  assert.equal(session.install, "ok");
+  assert.equal(session.pack_install, "pack_unpinned");
+  assert.equal(env.records().some((r) => r.skip === "pin_mismatch"), false);
+});
+
+test("a pack file that no longer matches its hash leaves the main analysis on", async (t) => {
+  const env = setup(t, { mode: "shadow", pack: true });
+  writeFileSync(join(env.packageDir, "behavioral.wsp"), "changed");
+  env.sessionStart("startup");
+  env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((r) => r.outcome === "ok"), "the analysis record");
+  assert.equal(record.outcome, "ok");
+  assert.equal(record.pack, "unpinned");
+  assert.equal(record.pack_squiggles, 0);
+  assert.equal(env.analyzer.calls.length, 1);
+  assert.equal(env.analyzer.calls[0].pack, false);
+  const session = env.records().find((r) => r.outcome === "session");
+  assert.equal(session.install, "ok");
+  assert.equal(session.pack_install, "pack_unpinned");
+  assert.equal(env.records().some((r) => r.skip === "pin_mismatch"), false);
+});
+
 test("a pinned pack runs after the main model and its findings reach the log", async (t) => {
   const env = setup(t, { mode: "shadow", pack: true });
   env.analyzer.impl = async () => ({

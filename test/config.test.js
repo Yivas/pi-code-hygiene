@@ -182,6 +182,27 @@ test("the pack defaults to behavioral, accepts off and turns off on a value it d
   assert.deepEqual(readConfig(home, {}).rejected, [{ key: "pack", value: "3" }]);
 });
 
+test("an empty pack value counts as unset and other wrong values are still rejected", (t) => {
+  const home = folder(t);
+  for (const value of ["", "   "]) {
+    put(home, { pack: value });
+    resetConfigCache();
+    const snapshot = readConfig(home, {});
+    assert.equal(snapshot.values.pack, "behavioral", JSON.stringify(value));
+    assert.equal(snapshot.sources.pack, "default");
+    assert.deepEqual(snapshot.rejected, []);
+  }
+
+  for (const [value, shown] of [["behavioural", "behavioural"], [3, "3"]]) {
+    put(home, { pack: value });
+    resetConfigCache();
+    const snapshot = readConfig(home, {});
+    assert.equal(snapshot.values.pack, "off", JSON.stringify(value));
+    assert.equal(snapshot.sources.pack, "rejected");
+    assert.deepEqual(snapshot.rejected, [{ key: "pack", value: shown }]);
+  }
+});
+
 test("saving the pack writes the value and leaves the other keys alone", async (t) => {
   const home = folder(t);
   put(home, { mode: "shadow" });

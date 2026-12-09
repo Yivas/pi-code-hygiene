@@ -148,12 +148,15 @@ function resolveSnapshot(file, home, env) {
   }
 
   // The pack has no environment source: a value that is present and not understood turns it off,
-  // so a misspelt value cannot leave a second model running that nobody asked for.
+  // so a misspelt value cannot leave a second model running that nobody asked for. As with the
+  // mode, an empty string counts as not set; a value of another type was written and is wrong.
   const packCandidate = raw?.pack;
-  const pack = PACKS.includes(normalizePack(packCandidate)) ? normalizePack(packCandidate) : undefined;
-  values.pack = pack ?? (packCandidate === undefined ? DEFAULTS.pack : "off");
-  sources.pack = pack !== undefined ? "config" : packCandidate === undefined ? "default" : "rejected";
-  if (packCandidate !== undefined && pack === undefined) {
+  const packText = normalizePack(packCandidate);
+  const pack = PACKS.includes(packText) ? packText : undefined;
+  const packUnset = packCandidate === undefined || (typeof packCandidate === "string" && packText === "");
+  values.pack = pack ?? (packUnset ? DEFAULTS.pack : "off");
+  sources.pack = pack !== undefined ? "config" : packUnset ? "default" : "rejected";
+  if (!packUnset && pack === undefined) {
     rejected.push({ key: "pack", value: readable(packCandidate) });
   }
 

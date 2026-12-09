@@ -561,6 +561,9 @@ function checkInstall({ home, enginePath, weightsPath }) {
   // Both files must be pinned: a manifest that listed only the model would run an unhashed scorer.
   if (!PINNED.every((name) => entries.some(([, , path]) => path === `codehygiene/${name}`))) return "manifest_invalid";
   for (const [, hash, path] of entries) {
+    // The pack files belong to checkPack, not to the install check: a pack that is missing or
+    // changed only turns the pack off, it must not stop the analysis of the two pinned files.
+    if (PACK_FILES.some((name) => path === `codehygiene/${name}`)) continue;
     const found = snapshotOf(join(home, "src", path), 50 * 1024 * 1024);
     if (found?.sha !== hash) return "pin_mismatch";
   }
