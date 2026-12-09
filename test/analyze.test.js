@@ -38,9 +38,9 @@ function install(t) {
 }
 
 // An analyzer over a synthetic install, closed and cleaned up when the test ends.
-function analyzerFor(t) {
+function analyzerFor(t, options = {}) {
   const { enginePath, weightsPath, root } = install(t);
-  const analyzer = createAnalyzer({ enginePath, weightsPath });
+  const analyzer = createAnalyzer({ enginePath, weightsPath, ...options });
   t.after(() => {
     analyzer.close();
     rmSync(root, { recursive: true, force: true });
@@ -127,7 +127,8 @@ test("the warning filter drops the module-type one and passes every other warnin
 });
 
 test("a job queued behind one that ran out of time is told the worker restarted", async (t) => {
-  const analyzer = analyzerFor(t);
+  // One worker only, so the second analysis has to wait inside it instead of getting a second one.
+  const analyzer = analyzerFor(t, { poolSize: 1 });
   const hanging = analyzer.analyze("HANG\n", { timeoutMs: 50 });
   const waiting = analyzer.analyze("TODO\n", { timeoutMs: 5000 });
   await assert.rejects(hanging, (error) => error.reason === "timeout");
@@ -143,6 +144,30 @@ test("close() ends the worker and leaves the analyzer able to start another one"
   analyzer.close();
   const after = await analyzer.analyze("LOADS\n", { timeoutMs: 5000 });
   assert.equal(after.findings[0].kind, "loads_1");
+});
+
+test("a second analysis does not wait behind one that is busy", async (t) => {
+  const analyzer = analyzerFor(t);
+  const hanging = analyzer.analyze("HANG\n", { timeoutMs: 50 });
+  const alongside = analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  // With two workers the second analysis runs on its own and answers while the first one hangs.
+  await assert.rejects(hanging, (error) => error.reason === "timeout");
+  assert.deepEqual((await alongside).findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("with both workers busy a third analysis waits inside one and is told the worker restarted", async (t) => {
+  const analyzer = analyzerFor(t);
+  // The three rejections arrive together, so each promise gets its outcome before any is awaited.
+  const outcomeOf = (promise) => promise.then(() => "ok", (error) => error.reason);
+  const first = outcomeOf(analyzer.analyze("HANG\n", { timeoutMs: 50 }));
+  const second = outcomeOf(analyzer.analyze("HANG\n", { timeoutMs: 50 }));
+  const third = outcomeOf(analyzer.analyze("TODO\n", { timeoutMs: 5000 }));
+  assert.equal(await first, "timeout");
+  assert.equal(await second, "timeout");
+  // It never started: the worker it waited in was ended by the deadline of the job before it.
+  assert.equal(await third, "worker_restart");
+  const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
 });
 
 test("an error that arrives after the worker was ended does not become a process exception", async (t) => {

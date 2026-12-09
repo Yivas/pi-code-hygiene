@@ -1,24 +1,26 @@
-// The analysis side of the extension: one worker thread running the scorer upstream ships as
+// The analysis side of the extension: worker threads running the scorer upstream ships as
 // JavaScript. Nothing is started as a process any more.
 //
-// The worker is created on the first analysis and kept for the next one, so the model is unpacked
-// once per worker instead of once per edit. Analyses are queued inside it in arrival order: the
-// scorer is synchronous, so a second one could not start before the first had finished anyway.
-// The worker is unref'd while nothing is pending, so waiting for the next edit does not keep the
-// process alive.
+// A worker is created on the first analysis and kept for the next one, so the model is unpacked
+// once per worker instead of once per edit. There are at most two workers: an analysis goes to a
+// worker that is free, a second worker is created only when the first one is busy, and an analysis
+// that arrives with both busy waits inside the one that holds fewer jobs. Two edits of large files
+// therefore no longer wait for each other, at the cost of unpacking the model twice. A worker is
+// unref'd while it holds nothing, so waiting for the next edit does not keep the process alive.
 //
-// A job that misses its deadline, a worker that throws and a signal that aborts all end the worker.
-// After a missed deadline the worker is busy rather than idle, and its answer would arrive for a
-// note nobody is waiting for any more. Each rejection carries `reason` (timeout, worker_error,
-// worker_restart or aborted) and the next call starts a new worker. `worker_restart` is for the
-// analyses that were queued behind one that ran out of time: they never started, so they are not a
-// failure of the scorer. The message of the error is for a developer and
+// A job that misses its deadline, a worker that throws and a signal that aborts all end the worker
+// that held the job. After a missed deadline the worker is busy rather than idle, and its answer
+// would arrive for a note nobody is waiting for any more. Each rejection carries `reason` (timeout,
+// worker_error, worker_restart or aborted) and the next call starts a new worker. `worker_restart`
+// is for the analyses that waited inside a worker behind one that ran out of time: they never
+// started, so they are not a failure of the scorer. The message of the error is for a developer and
 // is never logged: it can carry a path from the install folder.
 
 import { Worker } from "node:worker_threads";
 
 const WORKER_URL = new URL("./analyze-worker.js", import.meta.url);
 const DEFAULT_TIMEOUT_MS = 3000;
+const POOL_SIZE = 2;
 
 function failure(reason, message) {
   const error = new Error(message);
@@ -34,28 +36,42 @@ function findingsOf(squiggles) {
     .sort((a, b) => b.probability - a.probability);
 }
 
-// `createWorker` is a seam for the tests, not part of the public API: it lets a double stand in for
-// the thread so that what happens around its end can be provoked on demand.
-export function createAnalyzer({ enginePath, weightsPath, createWorker } = {}) {
-  let worker;
-  const jobs = new Map(); // id -> { id, resolve, reject, timer, signal, onAbort }
+// `createWorker` and `poolSize` are seams for the tests, not part of the public API: the first lets
+// a double stand in for the thread so that what happens around its end can be provoked on demand,
+// the second forces the queueing that two workers normally avoid.
+export function createAnalyzer({ enginePath, weightsPath, createWorker, poolSize = POOL_SIZE } = {}) {
+  const workers = []; // { thread, jobs: Set<id> }
+  const jobs = new Map(); // id -> { id, resolve, reject, worker, signal, timer, onAbort }
   let nextId = 0;
 
   function spawn() {
     // No `execArgv`: setting it would replace the flags this process was started with, loaders
     // included. The one warning that loading engine.js produces is filtered inside the worker.
-    const created = createWorker ? createWorker() : new Worker(WORKER_URL, { workerData: { enginePath, weightsPath } });
-    created.on("message", (message) => answer(message));
-    created.on("error", () => stop("worker_error"));
-    created.on("exit", () => stop("worker_error"));
-    return created;
+    const thread = createWorker ? createWorker() : new Worker(WORKER_URL, { workerData: { enginePath, weightsPath } });
+    const entry = { thread, jobs: new Set() };
+    thread.on("message", (message) => answer(entry, message));
+    thread.on("error", () => stop(entry, "worker_error"));
+    thread.on("exit", () => stop(entry, "worker_error"));
+    workers.push(entry);
+    return entry;
+  }
+
+  // A free worker, a new one while the pool is under its size, or the one holding fewer jobs.
+  function acquire() {
+    const free = workers.find((entry) => entry.jobs.size === 0);
+    if (free) return free;
+    if (workers.length < poolSize) return spawn();
+    return workers.reduce((fewest, entry) => (entry.jobs.size < fewest.jobs.size ? entry : fewest));
   }
 
   // Frees what a finished job held, without deciding its outcome.
   function settle(job) {
     jobs.delete(job.id);
+    job.worker.jobs.delete(job.id);
     clearTimeout(job.timer);
     job.signal?.removeEventListener("abort", job.onAbort);
+    // A worker with nothing to answer must not keep the process alive.
+    if (job.worker.jobs.size === 0) job.worker.thread.unref();
   }
 
   function fail(job, reason) {
@@ -64,22 +80,24 @@ export function createAnalyzer({ enginePath, weightsPath, createWorker } = {}) {
     job.reject(failure(reason, `analysis ${reason}`));
   }
 
-  // Ends the worker and rejects the jobs it still held. Listeners go first: the exit that
+  // Ends one worker and rejects the jobs it still held. Listeners go first: the exit that
   // terminate() causes is not a crash of the worker.
-  function stop(reason) {
-    const dying = worker;
-    worker = undefined;
-    if (!dying) return;
-    dying.removeAllListeners();
+  function stop(entry, reason) {
+    if (!workers.includes(entry)) return;
+    workers.splice(workers.indexOf(entry), 1);
+    entry.thread.removeAllListeners();
     // Removing every listener also removed the one for `error`, and an error that arrives after
     // this point would be an uncaught exception in the host. It is not a crash of this job either
     // way: whatever it was doing is already rejected below.
-    dying.on("error", () => {});
-    dying.terminate().catch(() => {});
-    for (const job of [...jobs.values()]) fail(job, reason);
+    entry.thread.on("error", () => {});
+    entry.thread.terminate().catch(() => {});
+    for (const id of [...entry.jobs]) {
+      const job = jobs.get(id);
+      if (job) fail(job, reason);
+    }
   }
 
-  function answer(message) {
+  function answer(entry, message) {
     const job = jobs.get(message?.id);
     if (!job) return; // an answer to a job that timed out or was aborted meanwhile
     settle(job);
@@ -88,13 +106,12 @@ export function createAnalyzer({ enginePath, weightsPath, createWorker } = {}) {
       // The worker remembers a failed load, so keeping it would make every later analysis fail the
       // same way until the host restarts. It is ended here, and the next call starts a fresh one.
       job.reject(failure("worker_error", String(message.error)));
-      stop("worker_error");
+      stop(entry, "worker_error");
     } else if (typeof score !== "number" || !Array.isArray(squiggles)) {
       job.reject(failure("worker_error", "unexpected result"));
-      stop("worker_error");
+      stop(entry, "worker_error");
     }
     else job.resolve({ score, squiggles, findings: findingsOf(squiggles) });
-    if (jobs.size === 0) worker?.unref();
   }
 
   return {
@@ -105,35 +122,35 @@ export function createAnalyzer({ enginePath, weightsPath, createWorker } = {}) {
         // The worker is created here, so a worker that cannot start rejects the call instead of
         // throwing at it. ref() undoes the unref() of an idle worker: the answer it is about to
         // give has to keep the process alive.
-        worker ??= spawn();
-        const target = worker;
-        target.ref();
+        const entry = acquire();
+        entry.thread.ref();
         // Sent before the job is registered: the answer cannot arrive before this block ends, and
         // a send that throws leaves nothing to clean up.
-        target.postMessage({ id, text, threshold });
-        const job = { id, resolve, reject, signal, timer: undefined, onAbort: undefined };
+        entry.thread.postMessage({ id, text, threshold });
+        const job = { id, resolve, reject, worker: entry, signal, timer: undefined, onAbort: undefined };
         jobs.set(id, job);
+        entry.jobs.add(id);
         job.timer = setTimeout(() => {
-          // The job that ran out of time is told exactly that. The ones still queued behind it never
-          // started, so they are not a scorer failure: they are told the worker restarted, which is
-          // what a later call does anyway.
+          // The job that ran out of time is told exactly that. The ones still waiting inside that
+          // worker never started, so they are not a scorer failure: they are told the worker
+          // restarted, which is what a later call does anyway.
           fail(job, "timeout");
-          stop("worker_restart");
+          stop(entry, "worker_restart");
         }, Math.max(1, Math.round(timeoutMs)));
         if (signal) {
           job.onAbort = () => {
             fail(job, "aborted");
-            stop("aborted");
+            stop(entry, "aborted");
           };
           signal.addEventListener("abort", job.onAbort);
         }
       });
     },
 
-    // Ends the worker and rejects what it held as aborted. The analyzer stays usable: the next
+    // Ends every worker and rejects what they held as aborted. The analyzer stays usable: the next
     // analysis starts a new worker, which is what a session that begins after a shutdown needs.
     close() {
-      stop("aborted");
+      for (const entry of [...workers]) stop(entry, "aborted");
     },
   };
 }
