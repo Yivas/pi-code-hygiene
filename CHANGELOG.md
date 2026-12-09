@@ -4,6 +4,29 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
+### Added
+
+- Support for the behavioral pack of codehygiene 0.8.0, on by default. It is a second model loaded from the install folder (`codehygiene/wsp.mjs`, imported as a module, and `codehygiene/behavioral.wsp`, read as data) only when both files are listed in `manifest.sha256` and match their hash; otherwise it stays off with `pack_unpinned` and the main analysis continues.
+- A `pack` key in `config.json` (schema `version` stays `1`) with values `behavioral` (the default when absent) and `off`, editable via `/hygiene set pack off` and the menu entry `Behavioral pack: behavioral`. A value this version does not understand leaves the pack `off` and is recorded once per session as `bad_config` with the key `pack`. The menu remains the only writer of `config.json`.
+- Recognition of the pack's three heads — `mutable_scope_entanglement`, `non_monotonic_loop_and_cursor_mutation` and `phase_interleaved_monolith` — with unknown heads reaching the log and notes as `other`. In `on` mode a note carries at most one finding of the pack and only next to a finding of the main model (omitted pack findings are counted as `pack_cap`), so a note is never the pack alone. In `fix` mode the three kinds are never reported because they describe whole functions rather than lines, and they are counted as `excluded` (each has a fixed recipe text in the package, though no note in `fix` carries them).
+- Pack timing and safety limits: the pack runs in the worker after the main model, which answers first in its own message, with its own 1000 ms budget and never pushing an analysis past its 3 s deadline. It does not run above 200 KB or when less than 700 ms of the analysis budget is left, and a pack that misses its budget, fails or throws leaves the findings of the main model in place.
+- Log fields for the pack: analysis records carry `pack` (`ok`, `off`, `budget`, `timeout`, `error`, `unpinned` or `too_large`) and `pack_squiggles`, and the `session` record carries `pack`, `pack_source` and `pack_install` (`ok` or `pack_unpinned`).
+- Five additional file extensions: `.mts`, `.cts`, `.hh`, `.hxx` and `.bash`.
+
+### Changed
+
+- The expected codehygiene commit is now `c14c3cd9b120af89f417ba24e91aae960806cedc` (`c14c3cd`, codehygiene 0.8.0) instead of `d56e737afef4f2362c45794e073599de86492a9b` (0.7.0). Upstream now includes a `LICENSE` file in its repository under the MIT License (`Copyright (c) 2026 Brian Bell`).
+- `manifest.sha256` now pins four files instead of two: `codehygiene/engine.js` (`2eba794af1c144fc6db8b6fc10d2951f5cd0f158beb85f028f6eb4835969d139`), `codehygiene/weights.npz` (`a8f3b893b3da85ccfa86e5988f6f0ace7b2c2f77c21f37a4d55759f180d6686e`), `codehygiene/wsp.mjs` (`c49595a9462b466be2d9b21719a5876a0336b98364e138934f7c54895c8902c1`) and `codehygiene/behavioral.wsp` (`f8e40adf1e13ab04089e895737b65ea3254cd601bb07ae13649096587cdd7969`). An install made from the 0.4.0 instructions keeps working, but its two-line manifest no longer pins the pack, so the pack stays off with `pack_unpinned` until the manifest is rebuilt.
+- Up to two worker threads now run analyses instead of one. An analysis goes to a free worker, the second worker is created only when the first one is busy, and with both busy the next analysis waits inside the one holding fewer jobs. A second thread costs about 42 MB of memory. Measured through the worker with two files at the 200 KB cap at once, each now takes 1.5 s instead of 2.6 s and 3.8 s (where the second could miss the 3 s limit). The 3 s limit, 200 KB cap, two accepted analyses and eight waiting do not change, and `worker_restart` still applies to an analysis that waited inside a worker behind one that ran out of time.
+- Updated timings and pack-noise figures in the README: in-process warm averages of five runs are 66 ms (main), 32 ms (pack) and 95 ms (both) at 10 KB; 328, 140 and 462 ms at 50 KB; 653, 256 and 920 ms at 100 KB; and 1302, 509 and 1821 ms at 200 KB (model load: 49 ms main, 9 ms pack). On the real install, one analysis of `src/index.js` takes 301 ms without the pack and 511 ms with it. On this package's own 17 source and test files at threshold 0.55 the main model reported 24 findings and the pack 245 (243 `phase_interleaved_monolith`), and on `src/index.js` alone the pack reported 260 findings; it was calibrated on the Python standard library with no precision measurement on JavaScript or TypeScript.
+- `npm run parity` now compares both the main model and the pack, finding by finding, against the Python command line with and without `--pack behavioral`. On the pinned commit it compared 147 findings of the main model and 423 of the pack with 0 differences, with widest probability gaps of 4.4e-5 (main model) and 4.2e-5 (pack); it reports the widest gap of each model and per-head counts, and exits with code 2 when a head never fired. It remains outside `npm test`.
+
+### Fixed
+
+- A late error from a worker that was already ended can no longer become an uncaught exception of the host process, and that behaviour is now covered by a test.
+
 ## [0.4.0] - 2026-11-28
 
 ### Changed
@@ -88,6 +111,7 @@ First release.
 - A log of counts, timings and a salted hash of each path, with no code, paths or finding text.
 - Limits: two analyses at once and eight waiting, 3 s per file including the wait, 200 KB per file.
 
+[0.5.0]: https://github.com/Yivas/pi-code-hygiene/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Yivas/pi-code-hygiene/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Yivas/pi-code-hygiene/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Yivas/pi-code-hygiene/compare/v0.2.1...v0.3.0
