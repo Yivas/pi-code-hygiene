@@ -34,7 +34,9 @@ function findingsOf(squiggles) {
     .sort((a, b) => b.probability - a.probability);
 }
 
-export function createAnalyzer({ enginePath, weightsPath } = {}) {
+// `createWorker` is a seam for the tests, not part of the public API: it lets a double stand in for
+// the thread so that what happens around its end can be provoked on demand.
+export function createAnalyzer({ enginePath, weightsPath, createWorker } = {}) {
   let worker;
   const jobs = new Map(); // id -> { id, resolve, reject, timer, signal, onAbort }
   let nextId = 0;
@@ -42,7 +44,7 @@ export function createAnalyzer({ enginePath, weightsPath } = {}) {
   function spawn() {
     // No `execArgv`: setting it would replace the flags this process was started with, loaders
     // included. The one warning that loading engine.js produces is filtered inside the worker.
-    const created = new Worker(WORKER_URL, { workerData: { enginePath, weightsPath } });
+    const created = createWorker ? createWorker() : new Worker(WORKER_URL, { workerData: { enginePath, weightsPath } });
     created.on("message", (message) => answer(message));
     created.on("error", () => stop("worker_error"));
     created.on("exit", () => stop("worker_error"));

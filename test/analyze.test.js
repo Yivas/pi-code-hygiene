@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +143,32 @@ test("close() ends the worker and leaves the analyzer able to start another one"
   analyzer.close();
   const after = await analyzer.analyze("LOADS\n", { timeoutMs: 5000 });
   assert.equal(after.findings[0].kind, "loads_1");
+});
+
+test("an error that arrives after the worker was ended does not become a process exception", async (t) => {
+  // A double for the thread: it never answers, so the deadline ends it. The error is emitted
+  // afterwards, when the analyzer has already dropped every listener of that thread.
+  const threads = [];
+  const analyzer = createAnalyzer({
+    createWorker: () => {
+      const thread = new EventEmitter();
+      thread.postMessage = () => {};
+      thread.ref = () => {};
+      thread.unref = () => {};
+      thread.terminate = () => Promise.resolve();
+      threads.push(thread);
+      return thread;
+    },
+  });
+  t.after(() => analyzer.close());
+
+  await assert.rejects(analyzer.analyze("TODO\n", { timeoutMs: 20 }), (error) => error.reason === "timeout");
+  assert.equal(threads.length, 1);
+
+  // An emitter with no listener for `error` throws where it is emitted. The analyzer has to keep
+  // one on the thread it ended, or a late failure would take the host process down with it.
+  assert.doesNotThrow(() => threads[0].emit("error", new Error("late failure")));
+  assert.equal(threads[0].listenerCount("error"), 1);
 });
 
 test("an engine that is not there rejects instead of hanging", async (t) => {
