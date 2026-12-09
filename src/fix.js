@@ -31,8 +31,15 @@ export const FIX = {
   // The kinds that are wrong most often. 0.7.0 dropped both, so every kind it emits is judged at
   // minProbability; the entries stay so a checkout of an older analyser keeps the bar it had.
   strictKinds: new Map([["poor_naming", 0.75], ["special_casing", 0.75]]),
-  // duplicate_block needs both copies in the edit, and codehygiene reports one line.
-  excludedKinds: new Set(["duplicate_block"]),
+  // duplicate_block needs both copies in the edit, and codehygiene reports one line. The three
+  // kinds of the behavioral pack describe whole functions rather than lines, and the pack fires on
+  // ordinary code, so `fix` never asks for them.
+  excludedKinds: new Set([
+    "duplicate_block",
+    "mutable_scope_entanglement",
+    "non_monotonic_loop_and_cursor_mutation",
+    "phase_interleaved_monolith",
+  ]),
   lineMargin: 1,
   // The configured default, not a second copy of the number: they must not drift.
   maxFindings: DEFAULTS.maxFindings,
@@ -58,6 +65,11 @@ export const RECIPES = {
   cramped_layout: "add blank lines between logical steps",
   repetitive_structure: "fold the copies into one loop or table if it reads better",
   comment_echo: "drop the comment that restates the code, or the commented-out code",
+  // The three kinds of the behavioral pack. They are never shown in `fix`, but a note that ever
+  // carried one would have to say something that does not ask for a change of behavior.
+  mutable_scope_entanglement: "many names change across branches in one loop; split it only if behavior is identical",
+  non_monotonic_loop_and_cursor_mutation: "the loop cursor changes inside a branch; keep it monotonic only if that is equivalent",
+  phase_interleaved_monolith: "one function mixes I/O, parsing and compute; separate the phases only if behavior is identical",
   other: "review the line",
 };
 

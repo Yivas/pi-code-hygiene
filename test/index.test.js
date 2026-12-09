@@ -491,6 +491,43 @@ test("the pack is not asked for when the configuration turns it off", async (t) 
   assert.equal(env.analyzer.calls[0].pack, false);
 });
 
+test("an on-mode note carries at most one pack finding, next to a finding of the main model", async (t) => {
+  const env = setup(t, { mode: "on", pack: true });
+  env.analyzer.impl = async () => ({
+    ...analysis([{ line: 3, kind: "deep_nesting", probability: 0.9 }]),
+    pack: {
+      status: "ok",
+      findings: [
+        { line: 4, kind: "phase_interleaved_monolith", probability: 0.95 },
+        { line: 6, kind: "phase_interleaved_monolith", probability: 0.85 },
+        { line: 8, kind: "mutable_scope_entanglement", probability: 0.8 },
+      ],
+    },
+  });
+  const patch = await env.fire("write", env.write("a.py"));
+  const lines = patch.content[1].text.split("\n");
+  assert.equal(lines.length, 3);
+  assert.ok(lines[1].includes("deep_nesting"), lines[1]);
+  assert.equal(lines.filter((line) => /phase_interleaved_monolith|mutable_scope_entanglement/.test(line)).length, 1);
+  const record = env.records().at(-1);
+  assert.equal(record.shown, 2);
+  assert.equal(record.pack_squiggles, 3);
+  // The two findings of the pack that stayed out are counted, with the reason.
+  assert.equal(record.pack_cap, 2);
+});
+
+test("a note with nothing but pack findings shows none of them", async (t) => {
+  const env = setup(t, { mode: "on", pack: true });
+  env.analyzer.impl = async () => ({
+    ...analysis([]),
+    pack: { status: "ok", findings: [{ line: 4, kind: "phase_interleaved_monolith", probability: 0.95 }] },
+  });
+  assert.equal(await env.fire("write", env.write("a.py")), undefined);
+  const record = env.records().at(-1);
+  assert.equal(record.shown, 0);
+  assert.equal(record.pack_cap, 1);
+});
+
 test("packState names why the pack does not run", () => {
   assert.equal(packState("behavioral", undefined, 1024, 3000), "run");
   assert.equal(packState("off", undefined, 1024, 3000), "off");

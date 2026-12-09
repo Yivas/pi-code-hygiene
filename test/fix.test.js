@@ -175,6 +175,27 @@ test("every kind 0.7.0 emits has its own recipe, and a note carries it", async (
   assert.ok(note.includes(`line 11: repetitive_structure (0.95) -> ${RECIPES.repetitive_structure}`), note);
 });
 
+test("the three kinds of the behavioral pack have a recipe and are never asked for in fix mode", async (t) => {
+  const packKinds = ["mutable_scope_entanglement", "non_monotonic_loop_and_cursor_mutation", "phase_interleaved_monolith"];
+  for (const kind of packKinds) {
+    assert.equal(typeof RECIPES[kind], "string", kind);
+    assert.ok(RECIPES[kind].length > 0, kind);
+    assert.notEqual(RECIPES[kind], RECIPES.other, kind);
+  }
+  const env = setup(t, { mode: "fix" });
+  const file = env.write("a.py", body(20));
+  env.analyzer.impl = answer(
+    finding(11, "phase_interleaved_monolith", 0.95),
+    finding(12, "mutable_scope_entanglement", 0.9),
+    finding(13, "non_monotonic_loop_and_cursor_mutation", 0.85),
+    finding(14, "deep_nesting", 0.95),
+  );
+  const note = noteOf(await env.change(file, body(20, { 11: "y = 11", 12: "y = 12", 13: "y = 13", 14: "y = 14" })));
+  assert.ok(note.includes("line 14: deep_nesting"), note);
+  for (const kind of packKinds) assert.ok(!note.includes(kind), kind);
+  assert.equal(env.records().at(-1).suppressed.excluded, 3);
+});
+
 test("a note stays within its character budget, dropping the weakest finding, and keeps at least one", async (t) => {
   // Three findings on purpose: with the default of two the note fits and the trim never runs.
   const env = setup(t, { mode: "fix", config: { maxFindings: 3 } });

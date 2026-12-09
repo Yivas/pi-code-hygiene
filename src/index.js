@@ -269,8 +269,10 @@ export default function codeHygiene(pi, extensionOptions = {}) {
           }
           if (usable && base.mode === "on") {
             const maxFindings = snapshot.values.maxFindings;
-            note = formatNote(findings.slice(0, maxFindings));
-            stats.shown = note ? Math.min(findings.length, maxFindings) : 0;
+            const picked = pickForNote(findings, maxFindings);
+            note = formatNote(picked.shown);
+            stats.shown = picked.shown.length;
+            if (picked.packCap > 0) stats.pack_cap = picked.packCap;
           } else if (usable && base.mode === "fix") {
             const review = fixTurn.review(file, lines, findings, {
               wrote,
@@ -690,6 +692,21 @@ function baselineOf(file) {
   } catch (error) {
     return error?.code === "ENOENT" ? null : undefined;
   }
+}
+
+// What an `on` note may carry. The pack fires on many lines of ordinary code, so a note holds at
+// most one of its findings and only next to a finding of the main model: a note that had nothing
+// else would be the pack alone. Every pack finding left out is counted in the log as pack_cap.
+function pickForNote(findings, maxFindings) {
+  const main = findings.filter((finding) => !finding.pack);
+  const pack = findings.filter((finding) => finding.pack);
+  const shown = main.slice(0, maxFindings);
+  let packCap = pack.length;
+  if (shown.length > 0 && shown.length < maxFindings && pack.length > 0) {
+    shown.push(pack[0]);
+    packCap -= 1;
+  }
+  return { shown, packCap };
 }
 
 // Plain facts and no instruction to fix: the scorer is a heuristic with known false positives. One
