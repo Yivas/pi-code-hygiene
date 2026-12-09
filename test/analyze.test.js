@@ -28,19 +28,49 @@ const ENGINE = [
   "}",
 ].join("\n");
 
+// A stand-in for the pack upstream ships: two heads, one of them a name this package does not
+// know. Markers in the text ask for what each test needs: PACK gives the known head a finding on
+// that line, UNKNOWN gives the other one, SLOWPACK blocks past any budget and PACKFAIL throws.
+const WSP = [
+  "export async function loadWsp(path) { return { path }; }",
+  "export function run(mod, text) {",
+  '  if (text.includes("PACKFAIL")) throw new Error("pack failed");',
+  '  if (text.includes("SLOWPACK")) { const end = Date.now() + 5000; while (Date.now() < end); }',
+  '  const lines = text.split("\\n");',
+  "  const known = new Float32Array(lines.length);",
+  "  const unknown = new Float32Array(lines.length);",
+  "  lines.forEach((line, index) => {",
+  '    if (line.includes("PACK")) known[index] = 0.75;',
+  '    if (line.includes("UNKNOWN")) unknown[index] = 0.625;',
+  "  });",
+  "  return { line_probs: { phase_interleaved_monolith: known, future_pack_head: unknown } };",
+  "}",
+].join("\n");
+
 function install(t) {
   const root = mkdtempSync(join(tmpdir(), "pi-code-hygiene-engine-"));
   const enginePath = join(root, "engine.js");
   writeFileSync(enginePath, ENGINE);
   const weightsPath = join(root, "weights.npz");
   writeFileSync(weightsPath, "weights");
-  return { enginePath, weightsPath, root };
+  const wspPath = join(root, "wsp.mjs");
+  writeFileSync(wspPath, WSP);
+  const packWeightsPath = join(root, "behavioral.wsp");
+  writeFileSync(packWeightsPath, "pack");
+  return { enginePath, weightsPath, wspPath, packWeightsPath, root };
 }
 
-// An analyzer over a synthetic install, closed and cleaned up when the test ends.
+// An analyzer over a synthetic install, closed and cleaned up when the test ends. `withoutPack`
+// leaves the pack files out, like an install whose manifest does not pin them.
 function analyzerFor(t, options = {}) {
-  const { enginePath, weightsPath, root } = install(t);
-  const analyzer = createAnalyzer({ enginePath, weightsPath, ...options });
+  const { withoutPack = false, ...analyzerOptions } = options;
+  const { enginePath, weightsPath, wspPath, packWeightsPath, root } = install(t);
+  const analyzer = createAnalyzer({
+    enginePath,
+    weightsPath,
+    ...(withoutPack ? {} : { wspPath, packWeightsPath }),
+    ...analyzerOptions,
+  });
   t.after(() => {
     analyzer.close();
     rmSync(root, { recursive: true, force: true });
@@ -168,6 +198,48 @@ test("with both workers busy a third analysis waits inside one and is told the w
   assert.equal(await third, "worker_restart");
   const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
   assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("the pack answers after the main model and its findings arrive with it", async (t) => {
+  const analyzer = analyzerFor(t);
+  const result = await analyzer.analyze("TODO\nPACK\n", { timeoutMs: 5000, pack: true });
+  assert.deepEqual(result.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+  assert.equal(result.pack.status, "ok");
+  // The head this package knows and the one it does not both arrive named after the head.
+  assert.deepEqual(result.pack.findings, [{ line: 2, kind: "phase_interleaved_monolith", probability: 0.75 }]);
+
+  const unknown = await analyzer.analyze("UNKNOWN\n", { timeoutMs: 5000, pack: true });
+  assert.deepEqual(unknown.pack.findings, [{ line: 1, kind: "future_pack_head", probability: 0.625 }]);
+});
+
+test("an analysis that does not ask for the pack never loads it", async (t) => {
+  const analyzer = analyzerFor(t, { withoutPack: true });
+  const result = await analyzer.analyze("TODO\nPACK\n", { timeoutMs: 5000, pack: true });
+  assert.equal(result.pack.status, "off");
+  assert.deepEqual(result.pack.findings, []);
+  assert.deepEqual(result.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("a pack that misses its budget leaves the main result, and the next analysis works", async (t) => {
+  const analyzer = analyzerFor(t);
+  const result = await analyzer.analyze("TODO\nSLOWPACK\n", { timeoutMs: 5000, pack: true, packTimeoutMs: 50 });
+  assert.equal(result.pack.status, "timeout");
+  assert.deepEqual(result.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+  assert.deepEqual(result.pack.findings, []);
+
+  const after = await analyzer.analyze("TODO\n", { timeoutMs: 5000 });
+  assert.equal(after.pack.status, "off");
+  assert.deepEqual(after.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+});
+
+test("a pack that throws leaves the main result, and the worker stays usable", async (t) => {
+  const analyzer = analyzerFor(t);
+  const result = await analyzer.analyze("TODO\nPACKFAIL\n", { timeoutMs: 5000, pack: true });
+  assert.equal(result.pack.status, "error");
+  assert.deepEqual(result.findings, [{ line: 1, kind: "comment_echo", probability: 0.9 }]);
+
+  const after = await analyzer.analyze("TODO\nPACK\n", { timeoutMs: 5000, pack: true });
+  assert.equal(after.pack.status, "ok");
 });
 
 test("an error that arrives after the worker was ended does not become a process exception", async (t) => {

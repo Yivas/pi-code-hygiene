@@ -31,7 +31,7 @@ export function failure(reason) {
 // the analysis is answered by `analyzer.impl`, which is what the worker thread would answer.
 // `mode: null` leaves PI_CODE_HYGIENE_MODE unset, which is what the configuration tests need: with
 // the variable set, the environment outranks the file and the file would never be read.
-export function setup(t, { mode = "shadow", install = true, config } = {}) {
+export function setup(t, { mode = "shadow", install = true, config, pack = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "pi-code-hygiene-"));
   const home = join(root, "home");
   const project = join(root, "project");
@@ -43,10 +43,15 @@ export function setup(t, { mode = "shadow", install = true, config } = {}) {
   if (install) {
     writeFileSync(enginePath, "engine");
     writeFileSync(weightsPath, "weights");
-    writeFileSync(
-      join(home, "manifest.sha256"),
-      `${sha256("engine")} *codehygiene/engine.js\n${sha256("weights")} *codehygiene/weights.npz\n`,
-    );
+    // `pack` adds the two files of the behavioral pack to the install and to the manifest, the way
+    // an install built from the 0.5.0 README has them.
+    let manifest = `${sha256("engine")} *codehygiene/engine.js\n${sha256("weights")} *codehygiene/weights.npz\n`;
+    if (pack) {
+      writeFileSync(join(packageDir, "wsp.mjs"), "wsp");
+      writeFileSync(join(packageDir, "behavioral.wsp"), "pack");
+      manifest += `${sha256("wsp")} *codehygiene/wsp.mjs\n${sha256("pack")} *codehygiene/behavioral.wsp\n`;
+    }
+    writeFileSync(join(home, "manifest.sha256"), manifest);
   }
 
   const saved = { ...process.env };

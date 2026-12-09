@@ -59,10 +59,16 @@ const MAX_RUNNING = 2;
 const MAX_QUEUED = 8;
 const RUN_TIMEOUT_MS = 3000;
 const MIN_RUN_MS = 500;
+// The pack of codehygiene 0.8.0, measured before it was adopted: about 0.5 s on a file at the
+// 200 KB cap, so it only runs below that cap and when that much of the analysis budget is left.
+const PACK_MAX_BYTES = 200 * 1024;
+const PACK_MIN_REMAINING_MS = 700;
 const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_SNAPSHOTS = 256;
 // The two files the manifest has to pin: the scorer and the model it reads.
 const PINNED = ["engine.js", "weights.npz"];
+// The two more the behavioral pack needs. They are loaded only when the manifest pins them too.
+const PACK_FILES = ["wsp.mjs", "behavioral.wsp"];
 // Which implementation produced a result. A record written before this change came from the Python
 // command line; the field is what tells them apart in a log that spans an upgrade.
 const ENGINE = "js";
@@ -100,6 +106,8 @@ export default function codeHygiene(pi, extensionOptions = {}) {
         packageDir,
         enginePath: join(packageDir, "engine.js"),
         weightsPath: join(packageDir, "weights.npz"),
+        wspPath: join(packageDir, "wsp.mjs"),
+        packWeightsPath: join(packageDir, "behavioral.wsp"),
         log: createLog(join(home, "state")),
         analyzer: undefined,
       };
@@ -112,7 +120,12 @@ export default function codeHygiene(pi, extensionOptions = {}) {
   const makeAnalyzer = extensionOptions.createAnalyzer ?? createAnalyzer;
   function analyzer() {
     const current = runtime();
-    current.analyzer ??= makeAnalyzer({ enginePath: current.enginePath, weightsPath: current.weightsPath });
+    current.analyzer ??= makeAnalyzer({
+      enginePath: current.enginePath,
+      weightsPath: current.weightsPath,
+      wspPath: current.wspPath,
+      packWeightsPath: current.packWeightsPath,
+    });
     return current.analyzer;
   }
 
@@ -171,16 +184,25 @@ export default function codeHygiene(pi, extensionOptions = {}) {
     return installState || undefined;
   }
 
+  // Whether the pack can run at all: its two files have to be pinned by hash in the manifest, like
+  // the scorer and the model. Cached for the process, like the install check.
+  let packInstallState;
+  function packProblem() {
+    if (packInstallState === undefined) packInstallState = checkPack(runtime());
+    return packInstallState || undefined;
+  }
+
   // The one place that runs an analysis, so the edit path and the menu's check cannot drift apart.
   // A failure comes back as a reason instead of an exception: the caller records it, and no caller
   // of this extension is ever shown an error.
-  async function runAnalysis({ text, thresholdCents, signal, timeout }) {
+  async function runAnalysis({ text, thresholdCents, signal, timeout, pack = false }) {
     try {
       const result = await analyzer().analyze(text, {
         // The threshold is kept in cents so a value typed by hand cannot drift in floating point.
         threshold: thresholdCents / 100,
         signal,
         timeoutMs: Math.round(timeout),
+        pack,
       });
       return { result };
     } catch (error) {
@@ -217,13 +239,19 @@ export default function codeHygiene(pi, extensionOptions = {}) {
         const remaining = RUN_TIMEOUT_MS - (startedAt - queuedAt);
         if (remaining < MIN_RUN_MS) return dropped(record, "busy", file);
 
+        // The pack is asked for only when it is wanted, pinned, below its size cap and there is
+        // enough of the budget left for it. Whatever else applies is what the record names.
+        const pack = packState(snapshot.values.pack, packProblem(), before.bytes, remaining);
         const { result, failure } = await runAnalysis({
           text: before.text,
           thresholdCents: snapshot.values.thresholdCents,
           signal: controller.signal,
           timeout: remaining,
+          pack: pack === "run",
         });
-        const outcome = failure ? { outcome: failure, findings: [] } : describeAnalysis(result);
+        const outcome = failure
+          ? { outcome: failure, findings: [] }
+          : { ...describeAnalysis(result), pack: pack === "run" ? result.pack.status : pack };
         // Findings describe the file as it was analyzed; if it changed meanwhile they are stale.
         const stale = snapshotOf(file)?.sha !== before.sha;
         const { findings, ...counts } = outcome;
@@ -409,6 +437,7 @@ export default function codeHygiene(pi, extensionOptions = {}) {
       // one line per session is where it shows. "ok" is written too, so an absent field never has
       // to be read as either state.
       install: installProblem() ?? "ok",
+      pack_install: packProblem() ?? "ok",
       loaded_at: LOADED_AT,
       disk_version: disk,
       stale: disk !== VERSION,
@@ -472,6 +501,10 @@ export default function codeHygiene(pi, extensionOptions = {}) {
         } finally {
           release();
         }
+      },
+      packCheck: () => {
+        const reason = packProblem();
+        return { ok: reason === undefined, reason: reason ?? "" };
       },
       write: (patch) => writeConfig(runtime().home, patch),
       reset: () => writeConfig(runtime().home, { ...DEFAULTS }),
@@ -577,24 +610,60 @@ function snapshotOf(file, maxBytes = MAX_FILE_BYTES, withText = false) {
   }
 }
 
+// Why the behavioral pack runs or does not, from what the configuration asks for and what is left
+// of the analysis budget. The answer is what the record names: `run` means the analyzer was asked
+// for it, and then the record holds what the analyzer reported instead.
+export function packState(wanted, pinned, bytes, remainingMs) {
+  if (wanted !== "behavioral") return "off";
+  if (pinned) return "unpinned";
+  if (bytes > PACK_MAX_BYTES) return "too_large";
+  if (remainingMs < PACK_MIN_REMAINING_MS) return "budget";
+  return "run";
+}
+
+// Returns "" when the pack can be loaded, otherwise the reason it cannot. Like the install check,
+// the manifest is what says so: both files have to be listed there and match their hash.
+function checkPack({ home }) {
+  let manifest;
+  try {
+    manifest = readFileSync(join(home, "manifest.sha256"), "utf8");
+  } catch {
+    return "pack_unpinned";
+  }
+  const entries = manifest.split(/\r?\n/).filter(Boolean).map((line) => /^([0-9a-f]{64}) [ *](.+)$/.exec(line));
+  if (entries.length === 0 || entries.includes(null)) return "pack_unpinned";
+  for (const name of PACK_FILES) {
+    const entry = entries.find(([, , path]) => path === `codehygiene/${name}`);
+    if (!entry) return "pack_unpinned";
+    const found = snapshotOf(join(home, "src", `codehygiene/${name}`), 50 * 1024 * 1024);
+    if (found?.sha !== entry[1]) return "pack_unpinned";
+  }
+  return "";
+}
+
 // A kind this package does not know collapses to "other", so a version of the scorer from the
-// future cannot put free text into the log or into a note.
+// future cannot put free text into the log or into a note. The findings of the pack come after the
+// ones of the main model and are marked, so a caller can tell them apart without reading kinds.
 function describeAnalysis(result) {
   const kinds = {};
   const findings = [];
-  for (const squiggle of result.findings) {
+  const add = (squiggle, pack) => {
     const kind = KINDS.has(squiggle.kind) ? squiggle.kind : "other";
     kinds[kind] = (kinds[kind] ?? 0) + 1;
-    findings.push({ line: squiggle.line, kind, probability: roundScore(squiggle.probability) });
-  }
+    findings.push({ line: squiggle.line, kind, probability: roundScore(squiggle.probability), ...(pack ? { pack: true } : {}) });
+  };
+  for (const squiggle of result.findings) add(squiggle, false);
+  const packFindings = result.pack?.findings ?? [];
+  for (const squiggle of packFindings) add(squiggle, true);
   return {
     outcome: "ok",
     // The command line used to round the score and every probability to four decimals before
     // printing them; the log keeps that shape.
     score: roundScore(result.score),
     squiggles: result.squiggles.length,
+    pack_squiggles: packFindings.length,
     kinds,
-    max_probability: findings[0]?.probability ?? 0,
+    max_probability: findings.reduce((highest, item) => Math.max(highest, item.probability), 0),
     findings,
   };
 }

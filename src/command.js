@@ -536,6 +536,7 @@ function statusText(deps) {
 function detailText(deps) {
   const snapshot = deps.configuration();
   const check = deps.installCheck();
+  const pack = deps.packCheck?.() ?? { ok: true, reason: "" };
   const summary = deps.logSummary();
   const lines = [
     statusText(deps),
@@ -543,10 +544,13 @@ function detailText(deps) {
     `config: ${snapshot.exists ? "config.json" : "defaults (no config.json yet)"}`,
     `schema: ${snapshot.schema}${snapshot.schemaKnown ? "" : " (newer than this build understands)"}`,
     `install: ${check.ok ? "ok" : check.reason}${check.ok ? "" : ` - ${HELP[check.reason] ?? "see the README"}`}`,
+    `pack files: ${pack.ok ? "pinned in manifest.sha256" : `${pack.reason} - pin wsp.mjs and behavioral.wsp in manifest.sha256`}`,
     `log: ${summary.size} bytes, ${summary.total} records in the tail, last ${summary.last ?? "none"}`,
   ];
   if (snapshot.values.pack === "off") {
     lines.push(`pack is off: ${PACK_OFF_REASON[snapshot.sources.pack] ?? "see the README"}`);
+  } else if (!pack.ok) {
+    lines.push("pack is off: wsp.mjs and behavioral.wsp are not pinned in manifest.sha256");
   }
   if (snapshot.rawMode !== null && snapshot.rawMode !== snapshot.values.mode) {
     lines.push(`mode as written: ${snapshot.rawMode}`);

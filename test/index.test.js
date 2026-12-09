@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import codeHygiene from "../src/index.js";
+import codeHygiene, { packState } from "../src/index.js";
 import { analysis, failure, setup, sha256, until } from "./helpers.js";
 
 const OWN = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));
@@ -435,6 +435,81 @@ test("a pack value the build does not understand is recorded once and leaves the
   const warnings = env.records().filter((r) => r.outcome === "bad_config" && r.setting === "pack");
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].value, "behavioural");
+});
+
+test("an install whose manifest does not pin the pack leaves it off and the analysis goes on", async (t) => {
+  const env = setup(t, { mode: "shadow" });
+  env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((r) => r.outcome === "ok"), "the analysis record");
+  assert.equal(record.pack, "unpinned");
+  assert.equal(record.pack_squiggles, 0);
+  assert.equal(env.analyzer.calls[0].pack, false);
+  assert.equal(record.kinds.deep_nesting, 1);
+});
+
+test("a pinned pack runs after the main model and its findings reach the log", async (t) => {
+  const env = setup(t, { mode: "shadow", pack: true });
+  env.analyzer.impl = async () => ({
+    ...analysis([{ line: 3, kind: "deep_nesting", probability: 0.9 }]),
+    pack: {
+      status: "ok",
+      findings: [
+        { line: 4, kind: "phase_interleaved_monolith", probability: 0.9 },
+        { line: 6, kind: "future_pack_head", probability: 0.8 },
+      ],
+    },
+  });
+  env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((r) => r.outcome === "ok"), "the analysis record");
+  assert.equal(env.analyzer.calls[0].pack, true);
+  assert.equal(record.pack, "ok");
+  assert.equal(record.pack_squiggles, 2);
+  assert.equal(record.kinds.deep_nesting, 1);
+  assert.equal(record.kinds.phase_interleaved_monolith, 1);
+  // A head this package does not know cannot put its name into the log.
+  assert.equal(record.kinds.other, 1);
+});
+
+test("a pack that fails or misses its budget is recorded and the main findings stay", async (t) => {
+  const env = setup(t, { mode: "shadow", pack: true });
+  env.analyzer.impl = async () => ({
+    ...analysis([{ line: 3, kind: "deep_nesting", probability: 0.9 }]),
+    pack: { status: "timeout", findings: [] },
+  });
+  env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((r) => r.outcome === "ok"), "the analysis record");
+  assert.equal(record.pack, "timeout");
+  assert.equal(record.pack_squiggles, 0);
+  assert.equal(record.kinds.deep_nesting, 1);
+});
+
+test("the pack is not asked for when the configuration turns it off", async (t) => {
+  const env = setup(t, { mode: "shadow", pack: true, config: { version: 1, pack: "off" } });
+  env.fire("edit", env.write("a.py"));
+  const record = await until(() => env.records().find((r) => r.outcome === "ok"), "the analysis record");
+  assert.equal(record.pack, "off");
+  assert.equal(env.analyzer.calls[0].pack, false);
+});
+
+test("packState names why the pack does not run", () => {
+  assert.equal(packState("behavioral", undefined, 1024, 3000), "run");
+  assert.equal(packState("off", undefined, 1024, 3000), "off");
+  assert.equal(packState("behavioral", "pack_unpinned", 1024, 3000), "unpinned");
+  assert.equal(packState("behavioral", undefined, 200 * 1024 + 1, 3000), "too_large");
+  assert.equal(packState("behavioral", undefined, 1024, 699), "budget");
+  assert.equal(packState("behavioral", undefined, 1024, 700), "run");
+});
+
+test("the session line says whether the pack files are pinned", async (t) => {
+  const env = setup(t, { mode: null });
+  env.sessionStart("startup");
+  const [record] = await until(() => env.records().filter((r) => r.outcome === "session"), "the session record");
+  assert.equal(record.pack_install, "pack_unpinned");
+
+  const pinned = setup(t, { mode: null, pack: true });
+  pinned.sessionStart("startup");
+  const [pinnedRecord] = await until(() => pinned.records().filter((r) => r.outcome === "session"), "the session record");
+  assert.equal(pinnedRecord.pack_install, "ok");
 });
 
 test("the threshold in config.json is the one the analyzer gets", async (t) => {
