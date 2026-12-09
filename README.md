@@ -167,7 +167,7 @@ A note that says `other` instead of a kind name means the scorer or the behavior
 
 ## Keeping up with codehygiene
 
-codehygiene publishes no releases or tags, only commits on its `main` branch, so this repository pins one commit in [`compat/codehygiene.json`](https://github.com/Yivas/pi-code-hygiene/blob/main/compat/codehygiene.json). A weekly GitHub Actions workflow ([`upstream-watch.yml`](https://github.com/Yivas/pi-code-hygiene/blob/main/.github/workflows/upstream-watch.yml)) compares that commit with upstream `main` and opens one issue when they differ. The issue holds only checked facts: both commits, the date, how many commits apart they are, whether `weights.npz` changed, and whether upstream was archived or renamed. Nothing from upstream's text goes into it. Moving the pin is a decision made by hand; closing the issue declines that commit. The workflow can also be run manually, and GitHub pauses scheduled workflows after 60 days without repository activity.
+codehygiene publishes no releases or tags, only commits on its `main` branch, so this repository pins one commit in [`compat/codehygiene.json`](https://github.com/Yivas/pi-code-hygiene/blob/main/compat/codehygiene.json). Moving the pin is a decision made by hand: check out the new commit, rebuild `manifest.sha256` with the four lines the install section prints, run `npm run parity`, then update `compat/codehygiene.json`, this README and `package.json`.
 
 ## Documentation and support
 

@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Removed
+
+- The weekly `upstream-watch` workflow, its `scripts/upstream-watch.sh` and its test. The pin is still declared in `compat/codehygiene.json`, and moving it is done by hand following the README: check out the new commit, rebuild the manifest, run `npm run parity` and update the pin file, the README and `package.json`. Nothing in the published package changes, because neither the workflow nor the script was ever shipped in it.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added
